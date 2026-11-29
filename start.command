@@ -9,11 +9,11 @@ try:
 except Exception:sys.exit(1)
 if not str(d.get('version','')).startswith('vector-'):sys.exit(1)
 if d.get('lan_url'):
- print('VECTOR 已运行 · Wi-Fi 地址 '+d['lan_url'])
+ print('Vernier 已运行 · Wi-Fi 地址 '+d['lan_url'])
 elif sys.argv[1]=='--lan':
- print('VECTOR 当前仅本机运行。停止当前服务后再启动 Wi-Fi 模式。')
+ print('Vernier 当前仅本机运行。停止当前服务后再启动 Wi-Fi 模式。')
 else:
- print('VECTOR 已运行：http://127.0.0.1:8766')
+ print('Vernier 已运行：http://127.0.0.1:8766')
 PY
 then
   exit 0

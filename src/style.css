@@ -1,4 +1,4 @@
-/* VECTOR · industrial console theme
+/* Vernier · industrial console theme
    Machined graphite/steel instruments set into a polished black-marble bed. One sodium-amber
    signal color, phosphor green / signal red for P&L. Marble is the ground, never the figure:
    it shows in gutters, the sidebar plinth and a few "plaques" that carry risk and verdicts.
@@ -272,7 +272,17 @@ tbody tr:hover {background: #f0a43a08; box-shadow: inset 2px 0 0 var(--amber)}
   border-right: 1px solid #1c2226; box-shadow: 8px 0 26px -14px #000;
 }
 .brand {display: flex; align-items: center; gap: 11px; padding: 2px 6px 16px; border-bottom: 1px solid var(--line)}
-.brand-icon {display: grid; place-items: center; width: 34px; height: 34px; background: var(--amber); color: var(--amber-ink); box-shadow: inset 0 1px 0 #ffe2ad99, 0 0 0 1px #9c6519, 0 0 18px #f0a43a33}
+/* Vernier mark: steel scales on a dark plate; the one aligned pair of ticks is the amber reading. */
+.vernier-mark {flex: none; display: block; filter: drop-shadow(0 0 10px #f0a43a1f)}
+.vm-plate {fill: var(--well); stroke: var(--line-3)}
+.vm-rail {stroke: var(--tick)}
+.vm-tick {stroke: var(--steel)}
+.vm-hit {stroke: var(--amber-2)}
+.vm-read {stroke: var(--amber); stroke-width: .5; opacity: .55}
+.vm-dot {fill: var(--amber)}
+.vm-slide {transition: transform .6s cubic-bezier(.2, .8, .2, 1)}
+/* Nudge the slide on hover: a different tick comes into line for a moment, like reading a caliper. */
+.brand:hover .vm-slide {transform: translateX(.24px)}
 .brand-name {display: block; font: 700 25px/1 var(--font-display); letter-spacing: .24em; color: #e8ecec}
 .brand small {display: block; margin-top: 5px; font: 500 8.5px/1 var(--font-mono); letter-spacing: .14em; color: var(--dim)}
 nav {display: flex; flex-direction: column}
@@ -863,7 +873,7 @@ th[aria-sort=descending] .sort-button, th[aria-sort=ascending] .sort-button {col
 @media (max-width: 700px) {
   body {font-size: 14px}
   .sidebar {width: 52px; padding: 12px 4px}
-  .brand-icon {width: 30px; height: 30px}
+  .vernier-mark {width: 30px; height: 30px}
   .main-shell {width: calc(100% - 52px); margin-left: 52px}
   main {padding: 16px 12px}
   .topbar {height: 50px; padding: 0 12px}

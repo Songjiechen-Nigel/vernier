@@ -1,4 +1,4 @@
-"""Run one close-of-session research queue while VECTOR is awake."""
+"""Run one close-of-session research queue while Vernier is awake."""
 import datetime as dt
 import json
 import time
@@ -49,7 +49,7 @@ def status():
 
 
 def finish_queued(day, scope, task):
-    """Recover completed archives even if VECTOR restarted after the scan."""
+    """Recover completed archives even if Vernier restarted after the scan."""
     try:
         card=scorecards.get_card(task['id'])
     except ValueError:

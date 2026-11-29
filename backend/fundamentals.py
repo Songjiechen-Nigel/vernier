@@ -21,7 +21,7 @@ _last_request = 0.0
 
 def get_sec_json(url):
     global _last_request
-    user_agent = os.environ.get('VECTOR_SEC_USER_AGENT') or 'VECTOR Local Research/1.0 (personal quantitative research)'
+    user_agent = os.environ.get('VERNIER_SEC_USER_AGENT') or os.environ.get('VECTOR_SEC_USER_AGENT') or 'Vernier Local Research/1.0 (personal quantitative research)'
     request = urllib.request.Request(url, headers={'User-Agent': user_agent, 'Accept': 'application/json'})
     with _lock:
         time.sleep(max(0, .45-(time.monotonic()-_last_request)))

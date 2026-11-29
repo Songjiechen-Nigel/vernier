@@ -29,9 +29,9 @@ CASES = {
 }
 COMBINATIONS = {
     'relative_pullback': ('浅回调＋相对强势', 'R07／R03', 'pullback'),
-    'market_pullback': ('浅回调＋大盘趋势', 'R07／VECTOR', 'pullback'),
-    'confirmed_pullback': ('浅回调＋相对强势＋大盘趋势', 'R07／R03／VECTOR', 'pullback'),
-    'dual_entry': ('强势股回调或突破＋大盘趋势', 'R07／R03／VECTOR', 'confirmed_pullback'),
+    'market_pullback': ('浅回调＋大盘趋势', 'R07／Vernier', 'pullback'),
+    'confirmed_pullback': ('浅回调＋相对强势＋大盘趋势', 'R07／R03／Vernier', 'pullback'),
+    'dual_entry': ('强势股回调或突破＋大盘趋势', 'R07／R03／Vernier', 'confirmed_pullback'),
     'closer_target': ('组合回调＋1.5R 止盈', '退出对照', 'confirmed_pullback'),
 }
 CONFLUENCE = {

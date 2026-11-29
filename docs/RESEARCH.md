@@ -35,7 +35,7 @@ REST 分页请求已完成 OHLC，WebSocket ticker 只作最新价格显示。�
 
 ## 基本面选股
 
-在「基本面选股」点击「更新财报与日线」，对 60 只固定美股更新一次可排序的收盘快照。财务数据来自 SEC EDGAR Company Facts，以已核对的固定池 CIK 请求。行情使用 Yahoo 已完成日线，要求与 SPY 最近 65 个交易日对齐。SEC 财报缓存 12 小时，请求按 0.45 秒间隔发出。可在启动环境中设置 `VECTOR_SEC_USER_AGENT` 声明自己的联系信息。 [SEC EDGAR API](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
+在「基本面选股」点击「更新财报与日线」，对 60 只固定美股更新一次可排序的收盘快照。财务数据来自 SEC EDGAR Company Facts，以已核对的固定池 CIK 请求。行情使用 Yahoo 已完成日线，要求与 SPY 最近 65 个交易日对齐。SEC 财报缓存 12 小时，请求按 0.45 秒间隔发出。可在启动环境中设置 `VERNIER_SEC_USER_AGENT`（旧名 `VECTOR_SEC_USER_AGENT` 仍可用） 声明自己的联系信息。 [SEC EDGAR API](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
 
 | 模型 | 估值 | 质量 | 成长 | 强弱 |
 | --- | ---: | ---: | ---: | ---: |

@@ -53,7 +53,7 @@ def get_json(url):
    time.sleep(max(0,.85-(time.monotonic()-YAHOO_LAST)));YAHOO_LAST=time.monotonic()
  for attempt in range(2):
   try:
-   req=urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0 (Vector local research)','Accept':'application/json'})
+   req=urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0 (Vernier local research)','Accept':'application/json'})
    with urllib.request.urlopen(req,timeout=12) as r:return json.load(r)
   except Exception as exc:
    if getattr(exc,'code',None) in (400,401,403,404,429) or attempt:raise

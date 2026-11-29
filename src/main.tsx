@@ -4,6 +4,7 @@ import {createChart,CandlestickSeries,LineSeries,HistogramSeries,AreaSeries,crea
 import {Activity,BarChart3,Bell,Bookmark,BookOpen,Check,ChevronRight,ClipboardCheck,ClipboardList,Clock,Database,Download,ExternalLink,FileText,FlaskConical,Gauge,Layers,LoaderCircle,Play,Radar,Radio,RefreshCw,Search,ShieldCheck,SlidersHorizontal,Target,TrendingUp,TriangleAlert,Upload,Wallet,Waves,X,CircleHelp,Zap} from 'lucide-react';
 import {ChainContext, DecisionCard, MarketPulse, ScoreBreakdown, Screener} from './research';
 import {PortfolioLab, Scorecards} from './evaluation';
+import {VernierMark} from './logo';
 import {alpha, chartOptions, palette} from './theme';
 import {bollinger, density, divergences, gmma, lastTimeAt, macd, rsi, stage, STAGE_NAMES, type Bar} from './indicators';
 import '@fontsource/barlow-condensed/latin-500.css';
@@ -241,7 +242,7 @@ function App(){
  const watching=alerts.filter(a=>a.status==='watching').length;
  return <div className="app-shell">
   <aside className="sidebar">
-   <div className="brand"><div className="brand-icon"><Activity size={20}/></div><div><span className="brand-name">VECTOR</span><small>RESEARCH CONSOLE</small></div></div>
+   <div className="brand"><VernierMark/><div><span className="brand-name">VERNIER</span><small>RESEARCH CALIPER</small></div></div>
    <nav aria-label="主导航">{navGroups.map(g=><div className="nav-group" key={g.code}>
     <div className="nav-label"><span>{g.code}</span>{g.label}<small>{g.en}</small></div>
     {g.items.map(([id,title,Icon])=><button key={id} className={page===id?'active':''} aria-label={title} aria-current={page===id?'page':undefined} onClick={()=>setPage(id)}><Icon size={17}/><span className="nav-text">{title}</span>{id==='alerts'&&watching>0&&<span className="nav-count">{watching}</span>}</button>)}

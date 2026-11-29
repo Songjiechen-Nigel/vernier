@@ -57,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
     return False
    if not wifi.accepts_password(self.headers.get('Authorization')):
     self.send({'error':'请输入 Wi-Fi 访问口令'},401,
-              headers={'WWW-Authenticate':'Basic realm="VECTOR Wi-Fi", charset="UTF-8"'})
+              headers={'WWW-Authenticate':'Basic realm="Vernier Wi-Fi", charset="UTF-8"'})
     return False
    if self.command=='POST' and self.headers.get_content_type()!='application/json':
     self.send({'error':'请使用应用页面提交'},415)
@@ -230,7 +230,7 @@ def chart_view(symbol,tf,signal):
  return {**src,'bars':bars,'forming':forming,'interval':tf,'count':len(bars)}
 
 def main():
- parser=argparse.ArgumentParser(description='VECTOR 本地量化研究台')
+ parser=argparse.ArgumentParser(description='Vernier 本地量化研究台')
  parser.add_argument('--lan',action='store_true',help='允许同 Wi-Fi 子网内的设备使用口令访问')
  args=parser.parse_args()
  lan=None

@@ -112,8 +112,8 @@ def start():
         STATE='connecting'
         WORKER=threading.Thread(target=capture,daemon=True)
         WORKER.start()
-        if not any(t.name=='vector-perp-oi' for t in threading.enumerate()):
-            threading.Thread(target=derivative_loop,daemon=True,name='vector-perp-oi').start()
+        if not any(t.name=='vernier-perp-oi' for t in threading.enumerate()):
+            threading.Thread(target=derivative_loop,daemon=True,name='vernier-perp-oi').start()
         return dict(state=STATE)
 
 
