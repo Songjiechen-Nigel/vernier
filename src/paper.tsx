@@ -1,0 +1,247 @@
+import {useEffect, useRef, useState} from 'react';
+import {createChart, LineSeries} from 'lightweight-charts';
+import {LoaderCircle, Play, Plus, RefreshCw, Square, Trash2, TriangleAlert, Wallet, X} from 'lucide-react';
+import type {DataHook, Payload} from './research';
+import {chartOptions, palette} from './theme';
+
+type Request = (path:string, body?:Payload)=>Promise<any>;
+const money=(v?:number|null,d=2)=>v==null||!Number.isFinite(v)?'—':(v<0?'-$':'$')+Math.abs(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const signedMoney=(v?:number|null)=>v==null?'—':(v>0?'+':'')+money(v);
+const pct=(v?:number|null)=>v==null||!Number.isFinite(v)?'—':(v>0?'+':'')+v.toFixed(2)+'%';
+const num=(v?:number|null,d=2)=>v==null||!Number.isFinite(v)?'—':v.toLocaleString('en-US',{maximumFractionDigits:d});
+const tone=(v?:number|null)=>v==null?'':v>=0?'green':'red';
+const local=(t?:number|null)=>t?new Date(t*1000).toLocaleString('zh-CN',{timeZone:'America/Chicago',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'—';
+const reasons:Record<string,string>={signal:'信号离场',time:'持有期满',gap_stop:'跳空止损',stop_loss:'触及止损',take_profit:'触及止盈'};
+const check=(v:boolean)=>v?'✓':'✗';
+const levText=(p:Payload)=>p.leverage_mode==='regime'?`按环境 0.5–${p.leverage} 倍`:`${p.leverage} 倍`;
+const FIELDS:[string,string,number][]=[
+  ['capital','初始资金 / USD',100],['risk_pct','单笔风险 / %',.1],['position_cap','单仓上限 / %',1],
+  ['margin_rate','融资年利率 / %',.5],['fee_bps','单边手续费 / bps',1],['slippage_bps','单边滑点 / bps',1],
+];
+
+function EquityChart({curve}:{curve:Payload[]}) {
+  const ref=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(!ref.current||curve.length<2)return;
+    const chart=createChart(ref.current,chartOptions());
+    chart.addSeries(LineSeries,{color:palette.amber,lineWidth:2,priceLineVisible:false})
+      .setData(curve.map(p=>({time:p.date,value:p.equity})));
+    chart.addSeries(LineSeries,{color:palette.steel,lineWidth:2,lineStyle:2,priceLineVisible:false})
+      .setData(curve.filter(p=>p.benchmark!=null).map(p=>({time:p.date,value:p.benchmark})));
+    chart.timeScale().fitContent();
+    return ()=>chart.remove();
+  },[curve]);
+  if(curve.length<2)return <div className="evaluation-body fineprint">开户后第一个交易日收盘、数据稳定后开始记录净值。</div>;
+  return <div ref={ref} className="evaluation-chart"/>;
+}
+
+function CreateForm({config,request,created,close}:{config:Payload;request:Request;created:(id:string)=>void;close?:()=>void}) {
+  const [form,setForm]=useState<Payload>({name:'',pool:'stock',strategy:'trend',leverage:1,leverage_mode:'fixed',...config.defaults});
+  const regime=form.leverage_mode==='regime';
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const set=(key:string,value:any)=>setForm(f=>({...f,[key]:value}));
+  async function submit() {
+    setBusy(true);setError('');
+    try {
+      const body={...form};
+      for(const [key] of FIELDS)body[key]=Number(body[key]);
+      body.leverage=Number(body.leverage);
+      const acc=await request('/paper',body);
+      created(acc.id);
+    } catch(ex) {setError(ex instanceof Error?ex.message:'开户失败');}
+    finally {setBusy(false);}
+  }
+  return <section className="panel portfolio-form">
+    <div className="panel-title"><h2><Wallet size={17}/>新建模拟盘</h2>{close&&<button className="icon-button" aria-label="收起新建模拟盘" onClick={close}><X size={15}/></button>}</div>
+    <div className="evaluation-body">
+      <label>名称（可选）<input value={form.name} maxLength={40} placeholder="留空自动命名" onChange={e=>set('name',e.target.value)}/></label>
+      <div className="form-grid">
+        <label>标的池<select value={form.pool} onChange={e=>set('pool',e.target.value)}>
+          {Object.entries(config.pools||{}).map(([id,name])=><option key={id} value={id}>{String(name)}</option>)}
+        </select></label>
+        <label>规则<select value={form.strategy} onChange={e=>set('strategy',e.target.value)}>
+          {(config.strategies||[]).map((s:Payload)=><option key={s.id} value={s.id}>{s.name}</option>)}
+        </select></label>
+        <label>杠杆方式<select value={form.leverage_mode} onChange={e=>{set('leverage_mode',e.target.value);if(e.target.value==='regime'&&Number(form.leverage)<=1)set('leverage',2);}}>
+          <option value="fixed">固定倍数</option><option value="regime">按市场环境</option>
+        </select></label>
+        <label>{regime?'顺风时的总敞口上限':'杠杆（总敞口上限）'}<select value={form.leverage} onChange={e=>set('leverage',e.target.value)}>
+          {!regime&&<option value={1}>1 倍 · 不借钱</option>}<option value={2}>2 倍</option><option value={3}>3 倍</option>
+        </select></label>
+        {FIELDS.map(([key,label,step])=><label key={key}>{label}
+          <input type="number" step={step} value={form[key]} disabled={key==='margin_rate'&&!regime&&Number(form.leverage)<=1}
+            onChange={e=>set(key,e.target.value)}/>
+        </label>)}
+      </div>
+      <button className="button primary full" disabled={busy} onClick={submit}>
+        {busy?<LoaderCircle size={16} className="spin"/>:<Play size={16}/>} {busy?'正在开户…':'开户'}
+      </button>
+      {error&&<div className="notice error" role="alert">{error}</div>}
+      {regime&&<p className="fineprint">按市场环境：每个收盘看 RSP（等权标普）周线与日线均线是否多头、VIX / VIX3M 是否低于 1。三项都满足为顺风，用上面选的倍数；周线多头且 VIX 正常为中性，1 倍；其余为逆风，0.5 倍且不借钱。只限制新开仓，已有持仓按各自止损和信号离场。2018–2026 年历史回放里，这种做法没有比固定 1 倍更好，见 REVIEW 第十六节。</p>}
+      <p className="fineprint">只记录开户之后的交易日：每个收盘确认的信号，在下一个开盘按开盘价加滑点模拟成交；跳空低于止损按开盘价成交，同一根 K 线先算止损。按零股计算。不连接券商、不下真实订单。</p>
+    </div>
+  </section>;
+}
+
+function AccountList({rows,selected,pick}:{rows:Payload[];selected:string;pick:(id:string)=>void}) {
+  if(!rows.length)return null;
+  return <section className="panel">
+    <div className="panel-title"><h2>我的模拟盘</h2><small>{rows.length} 个</small></div>
+    <div className="paper-list">{rows.map(r=><button key={r.id} className={r.id===selected?'active':''} aria-pressed={r.id===selected} onClick={()=>pick(r.id)}>
+      <span><b>{r.name}</b><small>{r.status==='active'?'运行中':'已停止'} · {levText(r.params)} · 开户 {r.anchor}</small></span>
+      <span className={tone(r.summary.return_pct)}>{money(r.summary.equity)}<small>{pct(r.summary.return_pct)}</small></span>
+    </button>)}</div>
+  </section>;
+}
+
+function Account({id,useData,request,removed}:{id:string;useData:DataHook;request:Request;removed:()=>void}) {
+  const feed=useData('/paper/'+id,10000);
+  const [busy,setBusy]=useState('');
+  const [error,setError]=useState('');
+  const acc=feed.data;
+  async function act(action:string) {
+    if(action==='delete'&&!window.confirm('删除这个模拟盘的全部记录？删除后无法恢复。'))return;
+    if(action==='stop'&&!window.confirm('停止后不再处理新的交易日，也不能重新开启。确定停止？'))return;
+    setBusy(action);setError('');
+    try {
+      await request(`/paper/${id}/${action}`,{});
+      if(action==='delete')removed();else feed.refresh();
+    } catch(ex) {setError(ex instanceof Error?ex.message:'操作失败');}
+    finally {setBusy('');}
+  }
+  if(!acc)return <section className="panel"><div className="evaluation-body">{feed.error||'正在读取模拟盘…'}</div></section>;
+  const s=acc.summary, p=acc.params, pending=acc.pending;
+  const slip=p.slippage_bps/1e4, fee=p.fee_bps/1e4;
+  const positions=Object.values(acc.positions||{}) as Payload[];
+  const cap=pending?.leverage??acc.equity?.at(-1)?.leverage??p.leverage;
+  const env=pending?.env;
+  const metrics:[string,string,string,string][]=[
+    ['账户权益',money(s.equity),`初始 ${money(p.capital,0)} · ${pct(s.return_pct)}`,tone(s.return_pct)],
+    ['对照 SPY',pct(s.benchmark_return_pct),'同期买入持有，不计成本',tone(s.benchmark_return_pct)],
+    ['最大回撤',s.max_drawdown_pct==null?'—':s.max_drawdown_pct.toFixed(2)+'%','按每日收盘估值',''],
+    ['已平仓',String(s.closed),s.closed?`胜率 ${num(s.win_rate,1)}% · 平均 ${s.avg_r==null?'—':(s.avg_r>0?'+':'')+s.avg_r.toFixed(2)} R`:'还没有平仓',''],
+    ['持仓',String(s.positions),`总敞口 ${s.exposure_pct==null?'—':num(s.exposure_pct,0)+'%'} · 上限 ${num(cap*100,0)}%`,''],
+    ['现金',money(s.cash),s.cash<0?'负数为借入资金':'未借入',s.cash<0?'amber':''],
+    ['已实现 / 浮动',signedMoney(s.realized),`浮动 ${signedMoney(s.open_pnl)}`,tone(s.realized)],
+    ['成本',money(s.fees+s.interest),`手续费 ${money(s.fees)} · 利息 ${money(s.interest)}`,''],
+  ];
+  return <div className="evaluation-layout">
+    <section className="panel">
+      <div className="panel-title"><h2>{acc.name}</h2>
+        <span className={'pill '+(acc.updating?'amber':acc.status==='active'?'lime':'muted')}>{acc.updating?'更新中':acc.status==='active'?'运行中':'已停止'}</span></div>
+      <div className="evaluation-body paper-head">
+        <div className="paper-meta">
+          <span>规则 <b>{acc.strategy_name}</b></span><span>标的池 <b>{acc.pool_label}</b></span>
+          <span>杠杆 <b>{levText(p)}</b></span><span>单笔风险 <b>{p.risk_pct}%</b></span>
+          <span>开户基准日 <b>{acc.anchor}</b></span><span>已处理到 <b>{acc.last_processed}</b></span>
+          <span>上次更新 <b>{local(acc.updated)}</b></span>
+        </div>
+        <div className="paper-actions">
+          <button className="button ghost" disabled={!!busy||acc.updating||acc.status!=='active'} onClick={()=>act('refresh')}>
+            {busy==='refresh'||acc.updating?<LoaderCircle size={15} className="spin"/>:<RefreshCw size={15}/>} 立即更新</button>
+          <button className="button ghost" disabled={!!busy||acc.status!=='active'} onClick={()=>act('stop')}><Square size={14}/> 停止</button>
+          <button className="button ghost" disabled={!!busy} onClick={()=>act('delete')}><Trash2 size={14}/> 删除</button>
+        </div>
+      </div>
+      {(acc.message||acc.behind>0||error)&&<div className="evaluation-body paper-notices">
+        {error&&<div className="notice error" role="alert">{error}</div>}
+        {acc.message&&<div className="notice"><TriangleAlert size={16}/><span>{acc.message}</span></div>}
+        {acc.behind>0&&acc.status==='active'&&<div className="notice"><TriangleAlert size={16}/><span>还有 {acc.behind} 个已收盘的交易日没处理。每天收盘约 45 分钟后、服务开着时会自动处理；也可以点「立即更新」补上（补处理同样只用当时已收盘的数据）。</span></div>}
+      </div>}
+    </section>
+
+    <div className="metrics-row paper-metrics">{metrics.map(([name,value,hint,cls])=><div className="panel mini-metric" key={name}>
+      <span>{name}</span><b className={cls}>{value}</b><small>{hint}</small></div>)}</div>
+
+    <section className="panel">
+      <div className="panel-title"><h2>净值</h2><small>{s.sessions} 个交易日</small></div>
+      <div className="evaluation-body chart-legend"><span style={{color:palette.amber}}>模拟盘权益</span><span style={{color:palette.steel}}>SPY 买入持有（自开户基准日收盘）</span></div>
+      <EquityChart curve={acc.equity||[]}/>
+    </section>
+
+    <section className="panel">
+      <div className="panel-title"><h2>下一开盘计划</h2>
+        <small>{pending?`按 ${pending.asof} 收盘 · ${acc.next_open?.date??''} 开盘执行`:'等待收盘数据'}</small></div>
+      {pending?<>
+        {p.leverage_mode==='regime'&&<div className="evaluation-body paper-env">
+          {env&&env.state!=='unknown'?<>
+            <span className={'pill '+(env.state==='tailwind'?'lime':env.state==='neutral'?'amber':'red')}>{env.label}</span>
+            <span>RSP 周线多头 <b>{check(env.weekly)}</b></span><span>日线多头 <b>{check(env.daily)}</b></span>
+            <span>VIX / VIX3M <b>{env.ratio.toFixed(4)}</b> {check(env.ratio<1)}</span>
+            <span>新开仓总敞口上限 <b>{num(cap,1)} 倍</b></span></>
+          :<span>{env?.label||'环境数据缺失'}：按 {num(cap,1)} 倍处理，不额外借钱</span>}
+        </div>}
+        <div className="table-wrap"><table><thead><tr><th>标的</th><th>操作</th><th>机会分</th><th>参考止损距离</th><th>说明</th></tr></thead>
+          <tbody>
+            {pending.exits.map((x:Payload)=><tr key={'x'+x.symbol}><td><b>{x.symbol}</b></td><td className="red">卖出</td><td>—</td><td>—</td>
+              <td>{x.reason==='time'?'持有期满（40 个交易日）':'收盘触发离场信号'}，开盘卖出</td></tr>)}
+            {pending.entries.map((x:Payload,i:number)=><tr key={'e'+x.symbol}><td><b>{x.symbol}</b><small>{x.group}</small></td>
+              <td className="green">买入</td><td>{x.score}</td>
+              <td>{x.close?num(100*Math.max(x.atr*2.2,x.close*.015)/x.close,1)+'%':'—'}</td>
+              <td>{i===0?'按机会分先后成交；':''}仓位按开盘时的权益和单笔风险计算，容量不足则跳过</td></tr>)}
+            {!pending.exits.length&&!pending.entries.length&&<tr><td colSpan={5}>这个收盘没有新的买入或卖出信号。止损仍按持仓表里的价位检查。</td></tr>}
+          </tbody></table></div>
+        {pending.missing?.length>0&&<div className="panel-foot">缺少行情、未参与这一轮：{pending.missing.join('、')}</div>}
+      </>:<div className="evaluation-body fineprint">开户基准日收盘数据稳定后（收盘后约 45 分钟）生成第一批计划。</div>}
+    </section>
+
+    <section className="panel">
+      <div className="panel-title"><h2>持仓</h2><small>{positions.length} 个 · 估值用最近收盘</small></div>
+      {positions.length?<div className="table-wrap"><table><thead><tr><th>标的</th><th>买入日</th><th>已持有</th><th>数量</th><th>成本价</th><th>最近收盘</th><th>止损</th><th>止盈</th><th>浮动盈亏</th><th>占权益</th></tr></thead>
+        <tbody>{positions.map(x=>{
+          const value=x.qty*x.last_close*(1-slip)*(1-fee), pnl=value-x.cost;
+          return <tr key={x.symbol}><td><b>{x.symbol}</b><small>{x.group}</small></td><td>{x.entry_date}</td><td>{x.held} 日</td>
+            <td>{num(x.qty,4)}</td><td>{money(x.entry)}</td><td>{money(x.last_close)}</td><td>{money(x.stop)}</td>
+            <td>{x.target==null?'不设':money(x.target)}</td>
+            <td className={tone(pnl)}>{signedMoney(pnl)}<small>{x.risk>0?(pnl/x.risk>0?'+':'')+(pnl/x.risk).toFixed(2)+' R':''}</small></td>
+            <td>{s.equity>0?num(100*value/s.equity,1)+'%':'—'}</td></tr>;
+        })}</tbody></table></div>:<div className="evaluation-body fineprint">空仓。</div>}
+    </section>
+
+    <section className="panel">
+      <div className="panel-title"><h2>成交记录</h2><small>最近 30 笔 · 共 {acc.trades.length} 笔</small></div>
+      {acc.trades.length?<div className="table-wrap"><table><thead><tr><th>日期</th><th>标的</th><th>操作</th><th>成交价</th><th>数量</th><th>净盈亏</th><th>R</th></tr></thead>
+        <tbody>{[...acc.trades].slice(-30).reverse().map((t:Payload,i:number)=><tr key={i}>
+          <td>{t.date}</td><td><b>{t.symbol}</b><small>{t.group}</small></td>
+          <td className={t.side==='buy'?'green':''}>{t.side==='buy'?'开盘买入':reasons[t.reason]||t.reason}</td>
+          <td>{money(t.price)}</td><td>{num(t.qty,4)}</td><td className={tone(t.pnl)}>{t.pnl==null?'—':signedMoney(t.pnl)}</td>
+          <td>{t.r==null?'—':(t.r>0?'+':'')+t.r.toFixed(2)}</td></tr>)}</tbody></table></div>
+        :<div className="evaluation-body fineprint">还没有成交。</div>}
+    </section>
+
+    <section className="panel">
+      <div className="panel-title"><h2>每日处理日志</h2><small>最近 60 个交易日</small></div>
+      {acc.log.length?<div className="table-wrap"><table><thead><tr><th>交易日</th><th>处理时间</th><th>买入</th><th>卖出</th><th>未成交 / 备注</th></tr></thead>
+        <tbody>{acc.log.map((l:Payload)=><tr key={l.date}><td>{l.date}</td><td>{local(l.processed_at)}</td>
+          <td>{l.buys.join('、')||'—'}</td><td>{l.sells.join('、')||'—'}</td>
+          <td>{[...l.skipped.map((x:Payload)=>`${x.symbol} ${x.why}`),...l.notes].join('；')||'—'}</td></tr>)}</tbody></table></div>
+        :<div className="evaluation-body fineprint">还没有处理过交易日。</div>}
+      <div className="panel-foot">规则 {acc.strategy_name} · 中期日线 · 单笔风险 {p.risk_pct}% · 单仓上限 {p.position_cap}% · 总敞口上限 {p.leverage_mode==='regime'?`按市场环境 50% / 100% / ${p.leverage*100}%`:p.leverage*100+'%'}{p.leverage>1?` · 借入资金按年利率 ${p.margin_rate}% 按日计息`:''} · 手续费 {p.fee_bps} bps + 滑点 {p.slippage_bps} bps / 边。处理时间晚于收盘次日开盘的，是事后补处理，但只用到当时已收盘的数据。固定标的池是今天的成分股，有幸存者偏差。</div>
+    </section>
+  </div>;
+}
+
+export function PaperLab({useData,request}:{useData:DataHook;request:Request}) {
+  const list=useData('/paper',15000);
+  const rows:Payload[]=list.data?.accounts||[];
+  const [selected,setSelected]=useState<string>(()=>{try{return localStorage.getItem('vector-paper')||'';}catch{return '';}});
+  const pick=(id:string)=>{setSelected(id);try{localStorage.setItem('vector-paper',id);}catch{/* private mode */}};
+  const current=rows.find(r=>r.id===selected)?.id||rows[0]?.id||'';
+  const [creating,setCreating]=useState(false);
+  const formOpen=creating||(list.data&&!rows.length);
+  return <div className="portfolio-layout">
+    <div className="evaluation-layout">
+      {list.data&&formOpen&&<CreateForm config={list.data} request={request} close={rows.length?()=>setCreating(false):undefined}
+        created={id=>{pick(id);setCreating(false);list.refresh();}}/>}
+      {list.data&&!formOpen&&<button className="button ghost paper-new" onClick={()=>setCreating(true)}><Plus size={15}/> 新建模拟盘</button>}
+      <AccountList rows={rows} selected={current} pick={pick}/>
+      {list.error&&<div className="notice error">{list.error}</div>}
+    </div>
+    {current?<Account key={current} id={current} useData={useData} request={request} removed={()=>{pick('');list.refresh();}}/>
+      :<section className="panel empty-lab">
+        <Wallet size={35}/><h2>开一个模拟盘</h2>
+        <p>选一个固定标的池和一条规则，默认 <b>5,000 美元</b>。从开户之后的第一个交易日开始，每天收盘后按规则调仓、记账，不用真钱。跑上几个月，再和回测的结论对照。</p>
+      </section>}
+  </div>;
+}

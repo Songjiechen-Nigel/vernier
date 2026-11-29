@@ -1,0 +1,8 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QuantOrb 界面参考检查</title>
+<style>body{max-width:1100px;margin:40px auto;padding:0 24px;font:16px/1.8 system-ui;color:#223044;background:#f5f7fa}img{width:100%;border:1px solid #c7d1dc}h1,h2{line-height:1.3}a{color:#225da7}section{margin:32px 0}small{color:#526172}</style>
+<h1>QuantOrb 界面参考检查</h1><p>2026-11-22 · 范围：在线首页及七步说明切换。用途：为本地量化终端讨论交互方向。尚未改动 dashboard 应用代码。</p>
+<p>来源：<a href="https://quantumorb.app/">在线网站</a>、<a href="https://github.com/QuantumOrb/QuantOrb/blob/main/LICENSE">许可证</a>、<a href="https://github.com/QuantumOrb/QuantOrb/blob/main/docs/architecture.md">架构说明</a>。这些截图仅用于本次参考检查，不作为产品素材。</p>
+<section><h2>1. 首页：成功加载，视觉层次明确</h2><img src="01-home.jpg" alt="QuantOrb 首页，左侧输入与分析步骤，右侧粒子关系球及风险分类"><p>优点：输入入口清晰；分析步骤、关系可视化和结果类别在同一视图中。适合借鉴“输入—分析—解释”的组织方式。局限：粒子动画占据很大面积，小字和低对比度网格增加阅读负担；长期盯盘时需要降低动效。</p></section>
+<section><h2>2. 分析步骤：切换成功，解释同步更新</h2><img src="02-explanation.jpg" alt="点击下一步后选中 LINKS，说明更新为钱包关联分析"><p>点击 Next step 后，从 HOLDERS 切到 LINKS，步骤编号、高亮和解释一起更新。我们可以独立实现类似的渐进解释，用于展示评分贡献、数据覆盖和策略失效原因。</p></section>
+<section><h2>建议与边界</h2><p>用关系图展示 ETF 持仓重叠与资产相关性；用真实事件触发轻量高亮；用可展开的分数拆解辅助判断。默认可减少动画，关键状态同时用文字与图形表达。界面优先保障表格、K 线和交易计划的可读性。</p><p>没有检查键盘全流程、屏幕阅读器、移动端、动画性能或完整扫描服务，因此不据此宣称无障碍合规或生产可靠。QuantOrb 网站与完整扫描服务未开源；许可证限制复用，不能直接集成其代码和视觉资产。</p></section>
+</html>

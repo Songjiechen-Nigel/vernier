@@ -1,0 +1,10 @@
+node_modules/
+dist/
+data/*
+!data/.gitkeep
+__pycache__/
+*.log
+.env
+.DS_Store
+
+*.tsbuildinfo

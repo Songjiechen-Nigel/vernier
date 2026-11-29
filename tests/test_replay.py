@@ -1,0 +1,47 @@
+import datetime as dt
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'backend'))
+import market
+import replay
+import research_jobs
+from us_sessions import NY, bounds, due_session
+
+
+class ReplayTests(unittest.TestCase):
+    def test_calendar_runs_after_half_day_and_does_not_backdate_after_next_open(self):
+        self.assertIsNone(bounds(dt.date(2026,11,26)))
+        self.assertEqual(bounds(dt.date(2026,11,27))[1].hour,13)
+        self.assertIsNone(due_session(dt.datetime(2026,11,27,13,44,tzinfo=NY)))
+        self.assertEqual(due_session(dt.datetime(2026,11,27,13,45,tzinfo=NY)),'2026-11-27')
+        self.assertEqual(due_session(dt.datetime(2026,11,30,9,25,tzinfo=NY)),'2026-11-27')
+        self.assertIsNone(due_session(dt.datetime(2026,11,30,9,30,tzinfo=NY)))
+
+    def test_report_keeps_observation_and_non_overlapping_window_counts_separate(self):
+        rows=[dict(entry='2026-10-03',exit='2026-10-08',n=15,rank_ic=.2,spread=.3,excess=.4),
+              dict(entry='2026-10-08',exit='2026-10-12',n=12,rank_ic=None,spread=None,excess=None),
+              dict(entry='2026-10-09',exit='2026-10-13',n=14,rank_ic=.4,spread=.5,excess=.6)]
+        result=replay.aggregate(rows)
+        self.assertEqual((result['dates'],result['observations'],result['non_overlapping']), (3,41,2))
+        self.assertEqual(result['rank_dates'],2)
+        self.assertAlmostEqual(result['rank_ic'],.3)
+
+    def test_failed_daily_launch_leaves_a_persisted_retry_and_does_not_repeat_immediately(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(market,'DB',Path(tmp)/'test.sqlite'):
+            market.init()
+            with patch.object(research_jobs.screening,'launch',side_effect=ValueError('榜单尚未发布')) as launch:
+                day='2026-11-23'
+                self.assertEqual(research_jobs.collect(day,{}),'started')
+                tasks=research_jobs.read_tasks(day)
+                self.assertEqual(tasks['fixed-stock']['state'],'retry')
+                self.assertEqual(tasks['fixed-stock']['attempts'],1)
+                self.assertEqual(research_jobs.collect(day,tasks),'started')
+                self.assertEqual(launch.call_args.args[0],'etf')
+
+
+if __name__=='__main__':
+    unittest.main()

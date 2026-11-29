@@ -1,0 +1,40 @@
+{
+  "review_date": "2026-11-22",
+  "status": "proposal_not_implemented",
+  "confirmed_preferences": {
+    "primary_horizon": "数天至数周的波段，保留短期和长期视图",
+    "equity_universe": "美股，包含 ETF；股票与 ETF 分组排名",
+    "budget": "可提高，尚未批准具体订阅或金额",
+    "visual_reference": "https://github.com/QuantumOrb/QuantOrb",
+    "identity": "独立品牌，移除 QuantDinger 导航关联"
+  },
+  "recommended_data_stack": {
+    "stocks": {"provider": "Alpaca Algo Trader Plus", "listed_usd_per_month": 99, "source": "https://docs.alpaca.markets/us/docs/about-market-data-api", "scope": "美股与 ETF 的实时综合行情及 2016 年以来历史；实际账户资格、数据许可和数据质量需接入验证"},
+    "alternative": {"provider": "Massive Stocks Advanced", "listed_usd_per_month": 199, "source": "https://massive.com/pricing", "reason": "需要更长历史和批量研究能力时再评估，不与 Alpaca 默认重复购买"},
+    "crypto_spot": {"provider": "Coinbase public WebSocket", "source": "https://docs.cdp.coinbase.com/exchange/websocket-feed/overview"},
+    "onchain_initial": {"provider": "DefiLlama free API endpoints", "source": "https://api-docs.defillama.com/", "scope": "逐端点核验免费范围、资产覆盖和历史深度；网页可见数据不代表免费 API 可取"},
+    "glassnode": "暂不购买。定价表与 FAQ 对 API 权限描述不一致，需供应商确认历史深度、指标、额度和 point-in-time 权限。"
+  },
+  "quantorb_findings": {
+    "scope": "Solana/pump.fun 新发代币持有人及控制权风险分析",
+    "closed_components": ["完整扫描调度", "钱包关系发现", "网站和 API", "Radar 和实时流"],
+    "license": "All rights reserved；未经书面授权不允许复制、修改、合并或在其他产品中使用代码及视觉资产",
+    "license_source": "https://github.com/QuantumOrb/QuantOrb/blob/main/LICENSE",
+    "architecture_source": "https://github.com/QuantumOrb/QuantOrb/blob/main/docs/architecture.md",
+    "integration_decision": "参考一般交互思想，独立实现；不复制代码、图片、品牌或专有评分公式",
+    "evaluation_limits": "查看文档、许可证及在线首页，验证步骤切换；未运行扫描器、验证链上计算、进行完整无障碍或性能测试"
+  },
+  "implementation_priorities": [
+    "独立工业风界面；排序、筛选、短中长期评分分解；数据新鲜度与覆盖率",
+    "行情适配器、缓存、增量更新、交易日历、历史成分与公司行动处理",
+    "主流币链上活动、流动性与衍生品环境；按资产支持情况显示，缺失不记零分",
+    "统一回测、成本、样本外验证和模拟跟踪；保存原始数据与策略版本"
+  ],
+  "risk_model_constraints": [
+    "链上风险分与入场机会分独立；不得把风险分解释为胜率",
+    "交易所、托管、桥和质押地址需区分；转账不等于买卖，地址关系不等于同一人",
+    "行情使用交易所时间、接收时间；链上数据另存区块时间、最终性、发布时间和修订版本",
+    "修订后的链上标签不能无条件回填历史回测；没有历史快照的特征先做前瞻模拟",
+    "ETF 与成分股风险重叠；杠杆与反向 ETF 单独标记，默认不进入普通波段推荐"
+  ]
+}
