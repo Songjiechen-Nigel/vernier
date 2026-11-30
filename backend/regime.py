@@ -74,3 +74,15 @@ def load(target, long=False):
             problems[symbol] = error
         out[symbol] = value['bars']
     return out, problems
+
+
+def vix_closes(bars=None):
+    """{session date: VIX close} from loaded environment bars, else from the cache only (never fetches)."""
+    series = (bars or {}).get('^VIX')
+    if series:
+        return {day_of(b['time']): b['close'] for b in series}
+    out = {}
+    for key in ('regime:^VIX:1d:long', 'regime:^VIX:1d'):
+        cached = market.peek(key)
+        out.update({day_of(b['time']): b['close'] for b in (cached or {}).get('bars', [])})
+    return out

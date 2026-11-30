@@ -40,10 +40,14 @@ class PaperTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = patch.object(market, 'DB', Path(self.tmp.name) / 'paper.sqlite')
         self.db.start()
+        # Every advance reads the environment (VIX buckets of the display band); never the network here.
+        self.env = patch.object(paper.regime, 'load', return_value=({}, {}))
+        self.env.start()
         market.init()
         paper.init()
 
     def tearDown(self):
+        self.env.stop()
         self.db.stop()
         self.tmp.cleanup()
 
@@ -99,6 +103,24 @@ class PaperTests(unittest.TestCase):
         acc = self.advance(ident, pool, at('2026-04-06', 18), data)
         self.assertEqual(acc['last_processed'], '2026-04-06')
         self.assertEqual([p['date'] for p in acc['equity']], ['2026-04-01', '2026-04-02', '2026-04-06'])  # Apr 3 is Good Friday
+
+    def test_plan_carries_the_display_range_band(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_range_band import walk
+        with patch.object(paper, 'POOLS', {'stock': {'AAA': '测试'}}):
+            params, _ = paper.setup(dict(strategy='trend_runner'))
+            book = paper.Book(dict(params=params, positions={}), {'AAA': walk(600)})
+        days = list(book.tables['AAA']['index'])
+        self.assertIsNone(book.range_for('AAA', days[100]))  # still warming up
+        band = book.range_for('AAA', days[-1])
+        self.assertEqual(set(band), {'hi', 'lo', 'vix'})
+        self.assertTrue(band['lo'][0] < band['lo'][1] < band['lo'][2] and band['hi'][0] < band['hi'][1] < band['hi'][2])
+        self.assertLess(band['lo'][1], band['hi'][1])  # pre-open quantiles of two variables may overlap at the edges
+        for k in range(len(days) - 60, len(days)):
+            plan = book.plan(days[k])
+            self.assertTrue(all('range' in o for o in plan['entries'] + plan['exits']))
+        book.show_range = False
+        self.assertIsNone(book.range_for('AAA', days[-1]))
 
     def test_leverage_caps_gross_and_charges_interest(self):
         base = series(3)

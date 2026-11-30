@@ -13,6 +13,9 @@ const tone=(v?:number|null)=>v==null?'':v>=0?'green':'red';
 const local=(t?:number|null)=>t?new Date(t*1000).toLocaleString('zh-CN',{timeZone:'America/Chicago',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'—';
 const reasons:Record<string,string>={signal:'信号离场',time:'持有期满',gap_stop:'跳空止损',stop_loss:'触及止损',take_profit:'触及止盈'};
 const check=(v:boolean)=>v?'✓':'✗';
+// Display-only band of the next session (backend/range_band.py): 80% ranges of the day's high and low.
+const span=(r?:{hi:number[];lo:number[];vix?:string|null}|null)=>r?<span className="range-cell" title={r.vix?'宽度按 '+r.vix+' 档的历史误差':undefined}>
+  <span>高 {num(r.hi[0])}–{num(r.hi[2])}</span><span>低 {num(r.lo[0])}–{num(r.lo[2])}</span></span>:<span className="subtle">—</span>;
 const levText=(p:Payload)=>p.leverage_mode==='regime'?`按环境 0.5–${p.leverage} 倍`:`${p.leverage} 倍`;
 const FIELDS:[string,string,number][]=[
   ['capital','初始资金 / USD',100],['risk_pct','单笔风险 / %',.1],['position_cap','单仓上限 / %',1],
@@ -172,15 +175,15 @@ function Account({id,useData,request,removed}:{id:string;useData:DataHook;reques
             <span>新开仓总敞口上限 <b>{num(cap,1)} 倍</b></span></>
           :<span>{env?.label||'环境数据缺失'}：按 {num(cap,1)} 倍处理，不额外借钱</span>}
         </div>}
-        <div className="table-wrap"><table><thead><tr><th>标的</th><th>操作</th><th>机会分</th><th>参考止损距离</th><th>说明</th></tr></thead>
+        <div className="table-wrap"><table><thead><tr><th>标的</th><th>操作</th><th>机会分</th><th>参考止损距离</th><th title="收盘后按最近收盘价起算的当日最高 / 最低价 80% 区间，10 次里约 8 次落在里面；只作参考，不改变成交方式">下一交易日区间 · 80%</th><th>说明</th></tr></thead>
           <tbody>
-            {pending.exits.map((x:Payload)=><tr key={'x'+x.symbol}><td><b>{x.symbol}</b></td><td className="red">卖出</td><td>—</td><td>—</td>
+            {pending.exits.map((x:Payload)=><tr key={'x'+x.symbol}><td><b>{x.symbol}</b></td><td className="red">卖出</td><td>—</td><td>—</td><td>{span(x.range)}</td>
               <td>{x.reason==='time'?'持有期满（40 个交易日）':'收盘触发离场信号'}，开盘卖出</td></tr>)}
             {pending.entries.map((x:Payload,i:number)=><tr key={'e'+x.symbol}><td><b>{x.symbol}</b><small>{x.group}</small></td>
               <td className="green">买入</td><td>{x.score}</td>
-              <td>{x.close?num(100*Math.max(x.atr*2.2,x.close*.015)/x.close,1)+'%':'—'}</td>
+              <td>{x.close?num(100*Math.max(x.atr*2.2,x.close*.015)/x.close,1)+'%':'—'}</td><td>{span(x.range)}</td>
               <td>{i===0?'按机会分先后成交；':''}仓位按开盘时的权益和单笔风险计算，容量不足则跳过</td></tr>)}
-            {!pending.exits.length&&!pending.entries.length&&<tr><td colSpan={5}>这个收盘没有新的买入或卖出信号。止损仍按持仓表里的价位检查。</td></tr>}
+            {!pending.exits.length&&!pending.entries.length&&<tr><td colSpan={6}>这个收盘没有新的买入或卖出信号。止损仍按持仓表里的价位检查。</td></tr>}
           </tbody></table></div>
         {pending.missing?.length>0&&<div className="panel-foot">缺少行情、未参与这一轮：{pending.missing.join('、')}</div>}
       </>:<div className="evaluation-body fineprint">开户基准日收盘数据稳定后（收盘后约 45 分钟）生成第一批计划。</div>}

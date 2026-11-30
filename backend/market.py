@@ -172,6 +172,14 @@ def extend(previous,fresh,keep):
  validate_bars(out)
  return out
 
+def with_long_history(symbol,interval,bars):
+ """`bars` extended back with the cached research span when both agree; never fetches, never adds newer bars."""
+ item=find(symbol);cached=peek('bars:'+symbol+':'+interval+':long')
+ if not item or not cached or not bars:return bars
+ try:merged=extend(cached['bars'],bars,LONG_KEEP['crypto' if item['asset']=='crypto' else 'us'][interval])
+ except ValueError:return bars
+ return [b for b in merged if b['time']<=bars[-1]['time']] if merged else bars
+
 def merge_events(*sources):
  out={}
  for events in sources:

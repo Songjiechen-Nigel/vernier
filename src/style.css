@@ -962,3 +962,8 @@ th[aria-sort=descending] .sort-button, th[aria-sort=ascending] .sort-button {col
 .paper-new {width: 100%; justify-content: center}
 .paper-env {display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-top: 0; color: var(--muted); font: 12px var(--font-mono)}
 .paper-env b {color: var(--text)}
+.range-cell {display: inline-flex; flex-direction: column; gap: 2px; white-space: nowrap; font-variant-numeric: tabular-nums}
+.range-cell span:first-child {color: var(--copper)}
+.range-cell span:last-child {color: var(--ice)}
+.range-legend {display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 8px}
+.range-legend > span {white-space: nowrap}

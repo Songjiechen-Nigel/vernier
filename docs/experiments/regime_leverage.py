@@ -48,6 +48,7 @@ def replay(strategy, leverage, mode='fixed', recode=None, scale=None):
                totals=dict(fees=0.0, interest=0.0))
     book = paper.Book(acc, {**H, 'SPY': SPY})
     book.spy = daily_rows(SPY, False)
+    book.show_range = False  # display-only band, not used by fills
     env = {d: dict(r, state=recode(r) if recode else r['state']) for d, r in ENV.items()}
     book.env = env
     if scale:

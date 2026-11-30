@@ -28,6 +28,8 @@ import research_jobs
 import onchain
 import market_context
 import timeframes
+import range_band
+import regime
 from lan_access import USERNAME, WifiAccess, load_key, wifi_network
 from strategy import HORIZONS,STRATEGIES,VERSION,features,compare
 
@@ -111,6 +113,15 @@ class Handler(BaseHTTPRequestHandler):
    f=features(view['bars'],horizon)
    view['indicators']={k:[{'time':b['time'],'value':v} for b,v in zip(view['bars'],f[k])] for k in ['fast','slow']}
    view.update(pivots=f['pivots'],plan=plan,tf=tf,signal_interval=interval,forming=view.get('forming'))
+   if view.get('interval')=='1d':
+    # Display-only daily range band; VIX buckets only for US symbols, from cache (no extra fetch).
+    us=(market.find(symbol) or {}).get('asset')!='crypto'
+    # The cached 10-year span (when it agrees with these bars) warms the model up before the visible window.
+    try:
+     band=range_band.chart(market.with_long_history(symbol,'1d',view['bars']),view.get('forming'),regime.vix_closes() if us else None,lambda b:regime.day_of(b['time']))
+     band['series']=[r for r in band['series'] if r['time']>=view['bars'][0]['time']]
+     view['range']=band
+    except (ValueError,ZeroDivisionError,KeyError):view['range']=None
    return self.send(view)
   if path=='/api/basket':
    return self.send({'presets':[{'id':x['id'],'label':x['label'],'count':len(x['symbols']) if x['symbols'] else None} for x in basket.presets()],

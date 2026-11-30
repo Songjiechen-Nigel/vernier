@@ -18,6 +18,7 @@ import uuid
 from contextlib import closing
 
 import market
+import range_band
 import regime
 from control_pool import POOLS
 from scorecards import daily_rows
@@ -272,6 +273,9 @@ class Book:
             self.tables[symbol] = dict(bars=series, sig=sig, features=features, index=index)
         self.warm = HORIZONS[HORIZON]['slow']  # same as strategy.backtest; scores read 0 until slow + 5
         self.env = None  # {date: regime reading} for leverage_mode 'regime'
+        self.vix = None  # {date: VIX close} for the display-only range band
+        self.show_range = True  # research replays switch the display band off for speed
+        self._ranges = {}
 
     def leverage(self, day):
         """Gross cap for the open after `day` and the environment reading behind it."""
@@ -297,6 +301,20 @@ class Book:
         score = sum(f['points'] for f in score_factors(t['bars'], t['features'], t['sig'], HORIZON, i))
         return dict(enter=bool(x['enter']), exit=bool(x['exit']), atr=x['atr'], score=score, close=t['bars'][i]['close'])
 
+    def range_for(self, symbol, day):
+        """Display-only high / low band for the session after `day` (range_band.py); None while warming up."""
+        t = self.tables.get(symbol)
+        i = t and t['index'].get(day)
+        if not self.show_range or i is None:
+            return None
+        if symbol not in self._ranges:
+            # The cached 10-year span warms the model up; the band of a session still uses only prior bars.
+            series = market.with_long_history(symbol, '1d', t['bars'])
+            out = range_band.bands(series, vix=self.vix, day=lambda b: regime.day_of(b['time']))['by_index']
+            self._ranges[symbol] = {b['time']: out[k + 1] for k, b in enumerate(series)}
+        band = self._ranges[symbol].get(t['bars'][i]['time'])
+        return band and dict(hi=band['hi'], lo=band['lo'], vix=band['vix'])
+
     def plan(self, day):
         """Orders for the open after `day`, frozen when that close is processed."""
         positions, hold = self.acc['positions'], HORIZONS[HORIZON]['hold']
@@ -315,6 +333,8 @@ class Book:
             if pos['held'] + 1 >= hold and all(x['symbol'] != symbol for x in exits):
                 exits.append(dict(symbol=symbol, reason='time'))
         entries.sort(key=lambda x: (-x['score'], x['symbol']))
+        for order in entries + exits:
+            order['range'] = self.range_for(order['symbol'], day)
         leverage, env = self.leverage(day)
         return dict(asof=day, created=time.time(), entries=entries, exits=exits, missing=missing,
                     leverage=leverage, env=env)
@@ -473,8 +493,10 @@ def advance(ident, now=None, loader=None):
             return public(acc, now)
         book = Book(acc, bars)
         book.spy = daily_rows(bars[BENCHMARK], False)
+        # The environment also feeds the VIX buckets of the display band; only regime mode reports problems.
+        env_bars, env_problems = regime.load(target)
+        book.vix = regime.vix_closes(env_bars)
         if acc['params'].get('leverage_mode') == 'regime':
-            env_bars, env_problems = regime.load(target)
             try:
                 book.env = regime.states(env_bars) if len(env_bars) == len(regime.SYMBOLS) else {}
             except (KeyError, ValueError, ZeroDivisionError):
