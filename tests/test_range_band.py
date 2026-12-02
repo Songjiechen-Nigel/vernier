@@ -56,6 +56,13 @@ class RangeBandTests(unittest.TestCase):
         # Same model as the close-anchored forecast for that session, only the anchor and residuals differ.
         self.assertIsNotNone(out['by_index'][len(self.bars)])
 
+    def test_previous_close_coverage_matches_its_own_predictions(self):
+        recent = [(b, x) for b, x in zip(self.bars, self.out['by_index']) if x][-rb.COVERAGE_SPAN:]
+        self.assertEqual(self.out['close_coverage']['count'], len(recent))
+        for field, levels in [('high', 'hi'), ('low', 'lo')]:
+            self.assertEqual(self.out['close_coverage'][field],
+                             sum(x[levels][0] <= b[field] <= x[levels][2] for b, x in recent) / len(recent))
+
     def test_vix_buckets_label_the_next_band(self):
         day = lambda b: str(b['time'])
         vix = {str(b['time']): 12 + 14 * ((i // 150) % 2) for i, b in enumerate(self.bars)}  # calm / fearful regimes

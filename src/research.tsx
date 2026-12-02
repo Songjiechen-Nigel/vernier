@@ -7,8 +7,8 @@ export type Payload = Record<string, any>;
 export type DataHook = (path: string, interval?: number) => {data: any; error: string; loading: boolean; refresh: () => void};
 type Request = (path: string, body?: Payload) => Promise<any>;
 
-const timeCT = (stamp?: number) => stamp ? new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'America/Chicago', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+const timeET = (stamp?: number) => stamp ? new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'America/New_York', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
 }).format(stamp * 1000) : '—';
 const usd = (value?: number) => value == null ? '—' : new Intl.NumberFormat('en-US', {
   style: 'currency', currency: 'USD', notation: value >= 1e6 ? 'compact' : 'standard', maximumFractionDigits: 2,
@@ -132,10 +132,11 @@ export function Screener({horizon, strategy, open, request, useData, openScoreca
       {data?.covered_total>0&&<div className="coverage-track" aria-label="扫描结果覆盖率">
         {Object.keys(states).map(id=><div key={id} className={id} style={{width:(100*data.coverage[id]/data.covered_total)+'%'}} title={states[id]+' '+data.coverage[id]}/>)}
       </div>}
-      <small>{data?.directory.source??'读取目录'} · 目录时间 {timeCT(data?.directory.asof)} CT
+      <small>{data?.directory.source??'读取目录'} · 目录时间 {timeET(data?.directory.asof)} ET
         {data?.directory.error&&<span className="amber"> · {data.directory.fallback?'目录暂不可用，显示内置关注池':'目录刷新失败，使用缓存'}</span>}
       </small>
       {data?.coverage.pending>0&&<p className="coverage-hint">取得行情后会显示收盘价、涨跌和评分。可逐只取行情，或扫描本页。</p>}
+      {data?.coverage.stale>data?.coverage.ready&&<p className="coverage-hint amber">{data.covered_total.toLocaleString('en-US')} 只里只有 {data.coverage.ready.toLocaleString('en-US')} 只是最近收盘的评分；其余 {data.coverage.stale.toLocaleString('en-US')} 只是之前扫描留下的旧数据，灰色显示，不参与排序和「条件成立」。每晚的队列只更新固定池和热门批次；要全部更新，点「扫描全部{markets[group]}」（公开接口限速，美股全组约 1.5 小时）。</p>}
       {job&&<div className="scan-job"><Activity size={15}/><span>{markets[job.group]}{job.scope==='hot'?'热门批次':''} · {job.interval.toUpperCase()} · {jobs[job.state]} · {job.done}/{job.total} · {job.errors} 异常 {job.current&&' · '+job.current}</span>
         {job.total>0&&<progress max={job.total} value={job.done} aria-label="扫描进度"/>}
         {job.archive_error&&<small className="red">归档失败 · {job.archive_error}</small>}
@@ -157,7 +158,7 @@ export function Screener({horizon, strategy, open, request, useData, openScoreca
             {label}{sort===id&&(desc?<ArrowDown size={13}/>:<ArrowUp size={13}/>)}
           </button></th>
         )}<th>状态与来源</th><th>打开</th></tr></thead>
-        <tbody>{items.map(row=><tr key={row.symbol}>
+        <tbody>{items.map(row=><tr key={row.symbol} className={['stale','error'].includes(row.state)?'dim-row':undefined}>
           <td><button className="symbol-button" onClick={()=>open(row)}>{row.symbol}</button><small title={row.name}>{row.name}</small></td>
           {hot&&<><td><b>{row.hot_priority}</b><small>{hotBuckets[row.hot_bucket]}</small></td>
             <td className={row.hot_move>0?'green':'red'}>{pct(row.hot_move)}</td><td>{usd(row.hot_dollars)}</td>
@@ -167,11 +168,11 @@ export function Screener({horizon, strategy, open, request, useData, openScoreca
             <button className="quote-fetch" disabled={!!fetching||busy||scanning} aria-label={'取行情 '+row.symbol}
               onClick={()=>fetchSymbol(row.symbol)}>
               {fetching===row.symbol?<><LoaderCircle className="spin" size={13}/>读取中</>:row.state==='pending'?'取行情':'重试行情'}
-            </button>:usd(row.price)}</td><td>{pct(row.change)}</td><td>{timeCT(row.asof)}</td>
+            </button>:usd(row.price)}</td><td>{pct(row.change)}</td><td>{timeET(row.asof)}</td>
           {group==='crypto'?<td>{usd(row.market_cap)}</td>:<td className={(row.relative_strength??0)>0?'green':''}>{relative(row.relative_strength)}</td>}
           <td title={row.error||row.delay||''}><span className={'row-state '+row.state}>{states[row.state]}</span>
             {row.review?<span className="row-state stale"> · 结构需复核</span>:row.watch==='risk'?<span className="row-state stale"> · 弱势</span>:row.watch==='setups'?<span className="row-state ready"> · 条件成立</span>:null}
-            {row.fetched_at&&<small>{row.source} · 获取 {timeCT(row.fetched_at)} CT</small>}
+            {row.fetched_at&&<small>{row.source} · 获取 {timeET(row.fetched_at)} ET</small>}
           </td>
           <td><div className="row-actions"><button className="icon-button" aria-label={'查看 '+row.symbol} onClick={()=>open(row)}><ArrowUpRight size={16}/></button>
             <button className="icon-button" aria-label={'回测 '+row.symbol} onClick={()=>open(row,true)}><FlaskConical size={16}/></button></div></td>
@@ -236,7 +237,7 @@ export function DecisionCard({plan, fresh, loading, riskReview, horizon, strateg
         <div><span>参考止盈</span>{plan?.target==null?<b className="subtle">不设</b>:<b className="green">{usd(plan?.target)}</b>}</div>
       </div>
       {plan?.target!=null&&<div className="level-track" aria-hidden="true"><i style={{left:(100*(plan!.entry-plan!.stop)/(plan!.target-plan!.stop))+'%'}}/></div>}
-      <div className="level-footer"><span>{plan?.reward_risk==null?<>退出方式 <b>{plan?.exit_label??'止损 · 跌破慢均线 · 时间'}</b></>:<>计划盈亏比 <b>1 : {plan?.reward_risk?.toFixed(1)}</b></>}</span><small>{timeCT(asof)} CT</small></div>
+      <div className="level-footer"><span>{plan?.reward_risk==null?<>退出方式 <b>{plan?.exit_label??'止损 · 跌破慢均线 · 时间'}</b></>:<>计划盈亏比 <b>1 : {plan?.reward_risk?.toFixed(1)}</b></>}</span><small>{timeET(asof)} ET</small></div>
     </div>}
   </div>;
 }
@@ -312,7 +313,7 @@ export function ChainContext({useData}:{useData:DataHook}) {
         <div className="panel-title"><h2>{label}</h2><span className={'row-state '+(metric.stale?'stale':'ready')}>{metric.stale?'数据缺失／过期':'日度'}</span></div>
         <div className="chain-metric"><b>{usd(metric.value)}</b><span>{pct(metric.change_7d)} · 7 日</span></div>
         {points.length?<ChainChart points={visible} color={color}/>:<div className="empty">{metric.error||'该网络缺少此项数据'}</div>}
-        <div className="panel-foot">{help}<br/>获取于 {timeCT(metric.fetched_at)} CT · <a href={metric.url} target="_blank" rel="noreferrer">DeFiLlama 数据源</a>{metric.error&&' · '+metric.error}</div>
+        <div className="panel-foot">{help}<br/>获取于 {timeET(metric.fetched_at)} ET · <a href={metric.url} target="_blank" rel="noreferrer">DeFiLlama 数据源</a>{metric.error&&' · '+metric.error}</div>
       </section>;
     })}</div>
   </div>;

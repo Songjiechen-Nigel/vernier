@@ -15,6 +15,7 @@ import math
 import threading
 import time
 import uuid
+from collections import defaultdict
 from contextlib import closing
 
 import market
@@ -22,23 +23,43 @@ import range_band
 import regime
 from control_pool import POOLS
 from scorecards import daily_rows
-from strategy import HORIZONS, STRATEGIES, reward_for, score_factors, signals
+from strategy import HORIZONS, STRATEGIES, reward_for, risk_extras, score_factors, signals
 from us_sessions import NY, bounds
 
-VERSION = 'paper-1'
+VERSION = 'paper-2'
 HORIZON = 'medium'
 SETTLE = 45 * 60   # same delay the close-of-session research queue waits for final daily bars
 RETRY = 600        # seconds between automatic attempts while data is not ready
+REPLAN_MARGIN = 120  # a plan with missing symbols may be rebuilt until this many seconds before the open
 BENCHMARK = 'SPY'
 MIN_FILL = 10.0    # dollars; a smaller remaining capacity is logged as skipped, not filled
 LOG_KEEP = 250
 FIELDS = {
     'capital': (5000, 100, 1e7), 'risk_pct': (1, .1, 3), 'position_cap': (25, 5, 100),
     'leverage': (1, 1, 3), 'margin_rate': (6, 0, 20), 'fee_bps': (10, 0, 200), 'slippage_bps': (5, 0, 200),
+    'portfolio_risk_cap': (0, 0, 15), 'sector_cap': (0, 0, 100),
+}
+RISK_DEFAULTS = dict(allocation='equal_risk', portfolio_risk_cap=2, sector_cap=25)
+ALLOCATIONS = {'equal_risk': '同日等风险', 'ranked': '机会分顺序'}
+# How an open position counts against the portfolio stop-risk cap. 'mark': price now to the stop, so a
+# winner with a fixed stop takes more of the budget the further it runs. 'cost': only the part of the
+# stop distance below the entry price, so open profit above cost is not counted as capital at risk.
+RISK_BASES = {'mark': '现价到止损', 'cost': '成本价到止损'}
+COMPARISONS = {
+    'etf-macd': ('ETF · MACD 对照', 'etf', 'macd_zero'),
+    'stock-aligned': ('美股 · 趋势对齐对照', 'stock', 'trend_aligned'),
 }
 POOL_LABELS = {'stock': '美股 60 只', 'etf': 'ETF 15 只'}
 MODES = {'fixed': '固定倍数', 'regime': '按市场环境'}
 NAMES = {s['id']: s['name'] for s in STRATEGIES}
+# Which limit set an entry's size (also the reason a zero-size entry was skipped).
+LIMITS = {'risk_pct': '单笔风险', 'position_cap': '单仓上限', 'portfolio_risk': '组合止损风险上限',
+          'sector': '行业上限', 'gross': '总敞口上限', 'cash': '现金'}
+# Fixed reason codes for entries that were planned but not bought; capacity skips use a LIMITS code.
+# 'plan_incomplete' is kept for logs written before 2026-12-02, when one missing symbol stopped the whole day.
+SKIPS = {'no_bar': '当日无可用成交行情', 'min_fill': '分配金额低于 $10 最小成交额',
+         'plan_late': '计划未在开盘前冻结', 'plan_incomplete': '计划行情不齐', 'peer_late': '对照组没有按时冻结计划',
+         'pair_missing': '对照组收盘时缺这只的行情，两侧都不按规则交易'}
 LOCK = threading.Lock()        # one advance at a time; also guards stop / delete against a running advance
 GUARD = threading.Lock()
 RUNNING = set()
@@ -97,7 +118,11 @@ def sessions_between(first, last):
 def save(acc):
     with closing(market.db()) as db, db:
         db.execute('INSERT OR REPLACE INTO paper_accounts VALUES(?,?,?)',
-                   (acc['id'], acc['created'], json.dumps(acc, allow_nan=False)))
+                   account_row(acc))
+
+
+def account_row(acc):
+    return acc['id'], acc['created'], json.dumps(acc, allow_nan=False)
 
 
 def load(ident):
@@ -132,27 +157,62 @@ def setup(body):
         raise ValueError('未知杠杆方式')
     if mode == 'regime' and params['leverage'] <= regime.NEUTRAL:
         raise ValueError('按市场环境调杠杆时，顺风倍数需大于 1 倍')
+    allocation = body.get('allocation', 'ranked')
+    if allocation not in ALLOCATIONS:
+        raise ValueError('未知同日信号分配方式')
+    basis = body.get('risk_basis', 'mark')
+    if basis not in RISK_BASES:
+        raise ValueError('未知组合风险计法')
     name = str(body.get('name') or '').strip()
     if len(name) > 40:
         raise ValueError('名称最多 40 个字')
     lev = f"{params['leverage']:g} 倍" if mode == 'fixed' else f"按环境 {regime.HEADWIND:g}–{params['leverage']:g} 倍"
     default = f"{NAMES[strategy]} · {POOL_LABELS.get(pool, pool)} · {lev}"
-    return dict(params, pool=pool, strategy=strategy, horizon=HORIZON, leverage_mode=mode), name or default
+    return dict(params, pool=pool, strategy=strategy, horizon=HORIZON, leverage_mode=mode,
+                allocation=allocation, risk_basis=basis, forward_only=body.get('forward_only') is True), name or default
 
 
-def create(body, now=None, start=True):
-    params, name = setup(body)
-    now = now or dt.datetime.now(NY)
-    anchor = opened_session(now)
-    acc = dict(id=uuid.uuid4().hex[:12], created=time.time(), version=VERSION, name=name, params=params,
-               anchor=anchor.isoformat(), last_processed=anchor.isoformat(), status='active',
+def new_account(body, now):
+    params, name = setup({**RISK_DEFAULTS, **body})
+    anchor = opened_session(now).isoformat()
+    return dict(id=uuid.uuid4().hex[:12], created=time.time(), version=VERSION, name=name, params=params,
+               anchor=anchor, last_processed=anchor, status='active',
                cash=params['capital'], positions={}, pending=None, benchmark=None,
                equity=[], trades=[], log=[], totals=dict(fees=0.0, interest=0.0),
                message=None, last_attempt=None, updated=None)
+
+
+def create(body, now=None, start=True):
+    now = now or dt.datetime.now(NY)
+    acc = new_account(body, now)
     save(acc)
     if start:
         launch(acc['id'])
     return public(acc, now)
+
+
+def start_comparisons(now=None, start=True):
+    """Atomically create the two matched forward pairs once; retries return the same accounts."""
+    now = now or dt.datetime.now(NY)
+    created = []
+    with closing(market.db()) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        for key, (name, pool, candidate) in COMPARISONS.items():
+            roles = {'candidate': candidate, 'baseline': 'trend_runner'}
+            ids = {role: f'{key}-{role}' for role in roles}
+            if db.execute('SELECT 1 FROM paper_accounts WHERE id IN (?,?)', tuple(ids.values())).fetchone():
+                continue
+            for role, strategy in roles.items():
+                acc = new_account(dict(name=f'{name} · {NAMES[strategy]}', pool=pool, strategy=strategy,
+                                       capital=10000, risk_pct=.5, forward_only=True), now)
+                acc.update(id=ids[role], comparison=key, role=role,
+                           peer_id=ids['baseline' if role == 'candidate' else 'candidate'])
+                created.append(acc)
+        db.executemany('INSERT INTO paper_accounts VALUES(?,?,?)', map(account_row, created))
+    if start:
+        for acc in created:
+            launch(acc['id'])
+    return list_accounts()
 
 
 def launch(ident):
@@ -221,7 +281,7 @@ def run_due(now=None):
     now = now or dt.datetime.now(NY)
     target = latest_settled(now).isoformat()
     for acc in all_accounts():
-        behind = acc['last_processed'] < target or not acc.get('pending')
+        behind = acc['last_processed'] < target or not acc.get('pending') or replan_due(acc, now)
         if acc['status'] == 'active' and behind and time.time() - (acc.get('last_attempt') or 0) >= RETRY:
             with GUARD:
                 if acc['id'] in RUNNING:
@@ -237,13 +297,21 @@ def run_due(now=None):
 
 
 # ---- data ------------------------------------------------------------------------------------
-def load_histories(pool, target):
-    """Recent daily bars fetched after `target` settled; the evening scans usually leave them cached."""
+def load_histories(pool, target, fresh=()):
+    """Recent daily bars fetched after `target` settled; the evening scans usually leave them cached.
+
+    `fresh`: symbols a retry should fetch again when their cached copy is older than RETRY seconds.
+    Any symbol whose copy is stale is asked again under the same RETRY limit.
+    """
     ready = (bounds(target)[1] + dt.timedelta(seconds=SETTLE)).timestamp()
     bars, problems = {}, {}
     for symbol in dict.fromkeys([BENCHMARK, *POOLS[pool]]):
         try:
-            h = market.history(symbol, '1d', not_before=ready, ttl=20 * 3600)
+            h = market.history(symbol, '1d', not_before=ready, ttl=RETRY if symbol in fresh else 20 * 3600)
+            if h['stale'] and symbol not in fresh:
+                # A copy fetched after the close can still lack that session (the vendor row was not
+                # final yet); ask again, at most once per RETRY, instead of trusting it for 20 hours.
+                h = market.history(symbol, '1d', not_before=ready, ttl=RETRY)
         except ValueError as exc:
             problems[symbol] = str(exc)
             continue
@@ -295,7 +363,7 @@ class Book:
         """The rule's reading at a settled close, or None when the bar is missing or still warming up."""
         t = self.tables.get(symbol)
         i = t and t['index'].get(day)
-        if i is None or i < self.warm:
+        if i is None or i < self.warm or t['bars'][i]['volume'] <= 0:
             return None
         x = t['sig'][i]
         score = sum(f['points'] for f in score_factors(t['bars'], t['features'], t['sig'], HORIZON, i))
@@ -345,16 +413,138 @@ def mark_value(acc):
     return acc['cash'] + sum(p['qty'] * p['last_close'] * (1 - slip) * (1 - fee) for p in acc['positions'].values())
 
 
-def step(acc, book, day, prev, pending):
+def stop_risk(position, mark, exit_factor, basis='mark'):
+    level = min(mark, position['entry']) if basis == 'cost' else mark
+    return position['qty'] * max(0.0, level - position['stop']) * exit_factor
+
+
+def equal_risk(candidates, risk_budget, cash_budget, sector_budgets, binds=None, budget_code='cash'):
+    """Raise every active candidate's dollar risk together until a constraint binds.
+
+    `binds`, when given, receives the LIMITS code that stopped each candidate; `budget_code` names the
+    cash budget's source ('cash' or 'gross').
+    """
+    allocated = {c['symbol']: 0.0 for c in candidates}
+    binds = {} if binds is None else binds
+    room = dict(sector_budgets)
+    active = candidates[:]
+    eps = 1e-8
+    while active and min(risk_budget, cash_budget) > eps:
+        rates = defaultdict(list)
+        for c in active:
+            rates[c['group']].append(c['cost_per_risk'])
+        by_sector = {g: math.fsum(xs) for g, xs in rates.items()}
+        total_rate = math.fsum(by_sector.values())
+        delta = min(risk_budget / len(active), cash_budget / total_rate,
+                    *(c['max_risk'] - allocated[c['symbol']] for c in active),
+                    *(room[g] / rate for g, rate in by_sector.items()))
+        for c in active:
+            allocated[c['symbol']] += delta
+        risk_budget = max(0.0, risk_budget - delta * len(active))
+        cash_budget = max(0.0, cash_budget - delta * total_rate)
+        for group, rate in by_sector.items():
+            room[group] = max(0.0, room[group] - delta * rate)
+        still = []
+        for c in active:
+            if room[c['group']] <= eps:
+                binds[c['symbol']] = 'sector'
+            elif c['max_risk'] - allocated[c['symbol']] <= eps:
+                binds[c['symbol']] = c.get('cap', 'risk_pct')
+            else:
+                still.append(c)
+        active = still
+    for c in active:
+        binds[c['symbol']] = 'portfolio_risk' if risk_budget <= eps else budget_code
+    return allocated
+
+
+def entry_sizes(candidates, positions, opens, equity, cash, lev, params, exit_factor, binds=None):
+    """Dollar risk per candidate at the open; `binds` receives the LIMITS code that set each size."""
+    binds = {} if binds is None else binds
+    gross = math.fsum(p['qty'] * opens[s] for s, p in positions.items())
+    gross_room = lev * equity - gross
+    risk_cap, sector_cap = params.get('portfolio_risk_cap', 0), params.get('sector_cap', 0)
+    basis = params.get('risk_basis', 'mark')
+    held_risk = math.fsum(stop_risk(pos, opens[s], exit_factor, basis) for s, pos in positions.items())
+    risk_room = max(0.0, equity * risk_cap / 100 - held_risk) if risk_cap else math.inf
+    sector_value = defaultdict(float)
+    for symbol, pos in positions.items():
+        sector_value[pos['group']] += pos['qty'] * opens[symbol]
+    sector_rooms = {c['group']: max(0.0, equity * sector_cap / 100 - sector_value[c['group']])
+                    if sector_cap else math.inf for c in candidates}
+    cash_room = cash if lev <= 1 else math.inf
+    if params.get('allocation') == 'equal_risk':
+        risks = equal_risk(candidates, risk_room, max(0.0, min(cash_room, gross_room)), sector_rooms, binds,
+                           'cash' if cash_room <= gross_room else 'gross')
+    else:
+        risks = {}
+        for c in candidates:
+            group, rate = c['group'], c['cost_per_risk']
+            bounds_ = [(c['max_risk'], c.get('cap', 'risk_pct')), (risk_room, 'portfolio_risk'),
+                       (cash_room / rate, 'cash'), (gross_room / rate, 'gross'), (sector_rooms[group] / rate, 'sector')]
+            risk, binds[c['symbol']] = min(bounds_, key=lambda pair: pair[0])
+            risk = max(0.0, risk)
+            risks[c['symbol']] = risk
+            qty = risk / c['per_risk']
+            if qty * c['price'] >= MIN_FILL:
+                risk_room -= risk
+                cash_room -= risk * rate
+                gross_room -= qty * c['open']
+                sector_rooms[group] -= risk * rate
+    return risks
+
+
+def plan_before_open(day, plan):
+    hours = bounds(dt.date.fromisoformat(day))
+    at = plan.get('created')
+    return at < hours[0].timestamp() if hours and at else None
+
+
+def plan_ready(day, plan):
+    """A plan counts when it was frozen before the open; symbols it lacks are left out on both sides."""
+    return plan_before_open(day, plan) is True
+
+
+def replan_due(acc, now):
+    """True while the frozen plan lacks symbols and the session it trades has not opened yet."""
+    pending = acc.get('pending')
+    if acc.get('status') != 'active' or not pending or not pending.get('missing') \
+            or pending.get('asof') != acc.get('last_processed'):
+        return False
+    try:
+        window = bounds(next_session(dt.date.fromisoformat(pending['asof'])))
+    except ValueError:
+        return False
+    return bool(window) and now.timestamp() < window[0].timestamp() - REPLAN_MARGIN
+
+
+def step(acc, book, day, prev, pending, peer_ready=True, peer_missing=()):
     p = acc['params']
     fee, slip = p['fee_bps'] / 1e4, p['slippage_bps'] / 1e4
     limits = HORIZONS[HORIZON]
     reward = reward_for(p['strategy'], HORIZON)
     lev = pending.get('leverage', p['leverage'])  # frozen at the previous close with the plan
     positions, totals = acc['positions'], acc['totals']
-    log = dict(date=day, processed_at=time.time(), buys=[], sells=[], skipped=[], notes=[])
+    plan_at = pending.get('created')
+    before_open = plan_before_open(day, pending)
+    ready = before_open is True
+    signals_allowed = not p.get('forward_only') or (ready and peer_ready)
+    # A matched pair trades the same symbols: whatever either side lacked at the close is left out of both.
+    excluded = set(peer_missing) - set(pending.get('missing') or ()) if signals_allowed else set()
+    log = dict(date=day, processed_at=time.time(), plan_created_at=plan_at, plan_before_open=before_open,
+               buys=[], sells=[], skipped=[], notes=[])
+    if pending.get('replanned'):
+        names = '、'.join(pending['replanned']['filled'])
+        left = f"，仍缺 {len(pending['missing'])} 只" if pending.get('missing') else ''
+        log['notes'].append(f'收盘时缺行情的 {names} 在开盘前补齐，计划已重新生成{left}')
     if pending.get('env'):
         log['notes'].append(f"市场环境 {pending['env']['label']}：新开仓总敞口上限 {lev:g} 倍")
+    if not signals_allowed:
+        code = 'plan_late' if before_open is not True else 'peer_late'
+        log['notes'].append(SKIPS[code] + '，跳过规则买卖；已有止损、止盈和持有期限继续检查')
+        log['skipped'].extend(dict(symbol=x['symbol'], code=code, why=SKIPS[code]) for x in pending['entries'])
+    if excluded:
+        log['notes'].append(f"对照组收盘时缺 {'、'.join(sorted(excluded))} 的行情，这些标的今天两侧都不按规则买卖")
     exited = set()
 
     # Borrowed cash accrues interest for the calendar days since the previous close.
@@ -392,12 +582,13 @@ def step(acc, book, day, prev, pending):
 
     for pos in positions.values():
         pos['held'] += 1
-    signal_exits = {x['symbol'] for x in pending['exits'] if x['reason'] == 'signal'}
+    signal_exits = {x['symbol'] for x in pending['exits']
+                    if x['reason'] == 'signal' and x['symbol'] not in excluded} if signals_allowed else set()
 
     # 1. At the open: gap stop, gap above target, rule exit, holding limit.
     for symbol, pos in list(positions.items()):
         bar = book.bar(symbol, day)
-        if not bar:
+        if not bar or bar['volume'] <= 0:
             log['notes'].append(f'{symbol} 缺少 {day} 日线，沿用上一收盘估值，未检查止损')
             continue
         if bar['open'] <= pos['stop']:
@@ -409,48 +600,64 @@ def step(acc, book, day, prev, pending):
         elif pos['held'] >= limits['hold']:
             sell(symbol, bar['open'], 'time')
 
-    # 2. Entries from the previous close, best score first, sized on equity at the open.
-    opens = {s: (book.bar(s, day) or {}).get('open') or pos['last_close'] for s, pos in positions.items()}
+    # 2. Use opening prices only to size the orders from the frozen portfolio plan.
+    opens = {}
+    for symbol, pos in positions.items():
+        bar = book.bar(symbol, day)
+        opens[symbol] = bar['open'] if bar and bar['volume'] > 0 else pos['last_close']
     gross = sum(pos['qty'] * opens[s] for s, pos in positions.items())
     equity_open = acc['cash'] + gross
-    for order in pending['entries']:
+    candidates = []
+    for order in pending['entries'] if signals_allowed else []:
         symbol = order['symbol']
         if symbol in positions or symbol in exited:
             continue
+        if symbol in excluded:
+            log['skipped'].append(dict(symbol=symbol, code='pair_missing', why=SKIPS['pair_missing']))
+            continue
         bar = book.bar(symbol, day)
-        if not bar:
-            log['skipped'].append(dict(symbol=symbol, why='当日无行情'))
+        if not bar or bar['volume'] <= 0:
+            log['skipped'].append(dict(symbol=symbol, code='no_bar', why=SKIPS['no_bar']))
             continue
         price = bar['open'] * (1 + slip)
         distance = max(order['atr'] * limits['atr'], price * .015)
         stop = max(1e-6, price - distance)
-        per_risk = price * (1 + fee) - stop * (1 - slip) * (1 - fee)
-        want = min(equity_open * p['risk_pct'] / 100 / per_risk, equity_open * p['position_cap'] / 100 / (price * (1 + fee)))
-        room = lev * equity_open - gross
-        if lev <= 1:
-            room = min(room, acc['cash'])
-        qty = min(want, max(0.0, room) / (price * (1 + fee)))
-        if equity_open <= 0 or qty * price < MIN_FILL:
-            log['skipped'].append(dict(symbol=symbol, why='仓位容量已满'))
+        per_risk = price * (1 + fee) - min(stop, bar['open']) * (1 - slip) * (1 - fee)
+        cost_per_risk = price * (1 + fee) / per_risk
+        candidates.append(dict(order, open=bar['open'], close=bar['close'], price=price, stop=stop, distance=distance,
+                               per_risk=per_risk, cost_per_risk=cost_per_risk,
+                               cap='risk_pct' if p['risk_pct'] <= p['position_cap'] / cost_per_risk else 'position_cap',
+                               max_risk=max(0.0, equity_open * min(p['risk_pct'], p['position_cap'] / cost_per_risk) / 100)))
+    binds = {}
+    risks = entry_sizes(candidates, positions, opens, equity_open, acc['cash'], lev, p, (1 - slip) * (1 - fee), binds)
+    for order in candidates:
+        symbol, price, stop = order['symbol'], order['price'], order['stop']
+        qty = risks[symbol] / order['per_risk']
+        limit = binds.get(symbol, 'risk_pct')
+        if qty * price < MIN_FILL:
+            code = 'min_fill' if qty else limit
+            log['skipped'].append(dict(symbol=symbol, code=code, why=SKIPS['min_fill'] if qty else LIMITS[limit] + '已满'))
             continue
         cost = qty * price * (1 + fee)
         acc['cash'] -= cost
-        gross += qty * bar['open']
         totals['fees'] += qty * price * fee
-        positions[symbol] = dict(symbol=symbol, group=order['group'], qty=qty, entry=price, entry_open=bar['open'],
+        positions[symbol] = dict(symbol=symbol, group=order['group'], qty=qty, entry=price, entry_open=order['open'],
                                  entry_date=day, stop=stop, initial_stop=stop,
-                                 target=price + reward * distance if reward else None, cost=cost, risk=qty * per_risk,
-                                 held=0, score=order['score'], last_close=bar['close'])
+                                 target=price + reward * order['distance'] if reward else None, cost=cost, risk=risks[symbol],
+                                 held=0, score=order['score'], last_close=order['close'])
         acc['trades'].append(dict(date=day, side='buy', symbol=symbol, group=order['group'], reason='signal',
-                                  price=price, qty=qty, fee=qty * price * fee, pnl=None, r=None, score=order['score']))
+                                  price=price, qty=qty, fee=qty * price * fee, pnl=None, r=None, score=order['score'],
+                                  limit=limit))
         log['buys'].append(symbol)
 
     # 3. Inside the bar: stop first, then target (no optimistic intraday path).
     for symbol, pos in list(positions.items()):
         bar = book.bar(symbol, day)
-        if not bar:
+        if not bar or bar['volume'] <= 0:
             continue
-        if bar['low'] <= pos['stop']:
+        if bar['open'] <= pos['stop']:
+            sell(symbol, bar['open'], 'gap_stop')
+        elif bar['low'] <= pos['stop']:
             sell(symbol, pos['stop'], 'stop_loss')
         elif pos['target'] is not None and bar['high'] >= pos['target']:
             sell(symbol, pos['target'], 'take_profit')
@@ -459,7 +666,9 @@ def step(acc, book, day, prev, pending):
 
     value = mark_value(acc)
     spy = book.spy.get(day)
-    acc['equity'].append(dict(date=day, equity=value, cash=acc['cash'],
+    acc['equity'].append(dict(date=day, equity=value, cash=acc['cash'], plan_ready=ready,
+                              plan_missing=sorted(pending.get('missing') or ()),
+                              paired_session=bool(p.get('forward_only') and signals_allowed),
                               gross=sum(x['qty'] * x['last_close'] for x in positions.values()),
                               positions=len(positions), leverage=lev,
                               benchmark=p['capital'] * spy['close'] / acc['benchmark']['base'] if spy else None))
@@ -469,7 +678,34 @@ def step(acc, book, day, prev, pending):
         acc['message'] = '账户权益归零，已停止'
 
 
+def peer_calendar(acc):
+    """(ready, missing) of the peer's plan for each session: frozen before the open, and the symbols it lacked."""
+    if not acc.get('peer_id'):
+        return lambda _day, _prev: (True, set())
+    try:
+        peer = load(acc['peer_id'])
+    except ValueError:
+        return lambda _day, _prev: (False, set())
+    processed = {p['date']: (p.get('plan_ready', False), set(p.get('plan_missing') or ())) for p in peer['equity'][1:]}
+    pending = peer.get('pending')
+
+    def ready(day, prev):
+        if day in processed:
+            return processed[day]
+        if peer['status'] == 'active' and pending and pending['asof'] == prev and plan_ready(day, pending):
+            return True, set(pending.get('missing') or ())
+        return False, set()
+
+    return ready
+
+
 def advance(ident, now=None, loader=None):
+    """Process every settled session since the last one, then freeze the plan for the next open.
+
+    The global LOCK is held only while reading and writing accounts. Downloading the pool's bars can
+    take a minute, so it runs between two locked sections; if the account was stopped, deleted or
+    advanced by another run in the meantime, the second section leaves it as it is.
+    """
     now = now or dt.datetime.now(NY)
     with LOCK:
         acc = load(ident)
@@ -482,83 +718,147 @@ def advance(ident, now=None, loader=None):
             acc['last_attempt'] = time.time()
             save(acc)
             return public(acc, now)
-        if acc['last_processed'] >= target.isoformat() and acc.get('pending'):
+        replan = acc['last_processed'] >= target.isoformat() and replan_due(acc, now)
+        if acc['last_processed'] >= target.isoformat() and acc.get('pending') and not replan:
             return public(acc, now)
         acc['last_attempt'] = time.time()
-        try:
-            bars, problems = (loader or load_histories)(acc['params']['pool'], target)
-        except ValueError as exc:
-            acc['message'] = str(exc)
+        save(acc)
+        basis = _basis(acc)
+        pool = acc['params']['pool']
+        extra = dict(fresh=frozenset(acc['pending']['missing'])) if replan else {}
+    try:
+        bars, problems = (loader or load_histories)(pool, target, **extra)
+        error = None
+    except ValueError as exc:
+        bars, problems, error = None, {}, str(exc)
+    env_bars, env_problems = regime.load(target) if bars else ({}, {})
+    with LOCK:
+        acc = load(ident)
+        if acc['status'] != 'active' or _basis(acc) != basis:
+            return public(acc, now)  # stopped or advanced while the bars were downloading
+        if error:
+            acc['message'] = error
             save(acc)
             return public(acc, now)
-        book = Book(acc, bars)
-        book.spy = daily_rows(bars[BENCHMARK], False)
-        # The environment also feeds the VIX buckets of the display band; only regime mode reports problems.
-        env_bars, env_problems = regime.load(target)
-        book.vix = regime.vix_closes(env_bars)
-        if acc['params'].get('leverage_mode') == 'regime':
-            try:
-                book.env = regime.states(env_bars) if len(env_bars) == len(regime.SYMBOLS) else {}
-            except (KeyError, ValueError, ZeroDivisionError):
-                book.env = {}
-            problems.update({'环境 ' + k: v for k, v in env_problems.items()})
-        if acc['benchmark'] is None:
-            if acc['anchor'] not in book.spy:
-                acc['message'] = f"基准 SPY 缺少 {acc['anchor']} 日线，稍后重试"
-                save(acc)
-                return public(acc, now)
-            acc['benchmark'] = dict(symbol=BENCHMARK, base=book.spy[acc['anchor']]['close'])
-            capital = acc['params']['capital']
-            acc['equity'].append(dict(date=acc['anchor'], equity=capital, cash=capital, gross=0, positions=0,
-                                      benchmark=capital))
-        prev = acc['last_processed']
-        for day in sessions_between(dt.date.fromisoformat(prev), target):
-            day = day.isoformat()
-            if day not in book.spy:
-                acc['message'] = f'基准 SPY 尚无 {day} 日线，稍后重试'
-                break
-            pending = acc['pending'] if acc['pending'] and acc['pending']['asof'] == prev else book.plan(prev)
-            step(acc, book, day, prev, pending)
-            acc['last_processed'] = prev = day
-            acc['pending'] = None
-            if acc['status'] != 'active':
-                break
-        else:
-            acc['message'] = None
-        if acc['status'] == 'active' and (not acc['pending'] or acc['pending']['asof'] != acc['last_processed']):
-            acc['pending'] = book.plan(acc['last_processed'])
-        if problems:
-            names = '、'.join(sorted(problems)[:6])
-            acc['message'] = (acc['message'] + '；' if acc['message'] else '') + f'{len(problems)} 个标的行情不可用：{names}'
-        acc['updated'] = time.time()
-        save(acc)
-        return public(acc, now)
+        return _apply(acc, now, target, replan, bars, problems, env_bars, env_problems)
+
+
+def _basis(acc):
+    """What a run started from; a different value afterwards means someone else changed the account."""
+    pending = acc.get('pending') or {}
+    return acc['last_processed'], pending.get('asof'), pending.get('created')
+
+
+def _apply(acc, now, target, replan, bars, problems, env_bars, env_problems):
+    book = Book(acc, bars)
+    book.spy = daily_rows(bars[BENCHMARK], False)
+    # The environment also feeds the VIX buckets of the display band; only regime mode reports problems.
+    book.vix = regime.vix_closes(env_bars)
+    if acc['params'].get('leverage_mode') == 'regime':
+        try:
+            book.env = regime.states(env_bars) if len(env_bars) == len(regime.SYMBOLS) else {}
+        except (KeyError, ValueError, ZeroDivisionError):
+            book.env = {}
+        problems.update({'环境 ' + k: v for k, v in env_problems.items()})
+    if acc['benchmark'] is None:
+        if acc['anchor'] not in book.spy:
+            acc['message'] = f"基准 SPY 缺少 {acc['anchor']} 日线，稍后重试"
+            save(acc)
+            return public(acc, now)
+        acc['benchmark'] = dict(symbol=BENCHMARK, base=book.spy[acc['anchor']]['close'])
+        capital = acc['params']['capital']
+        acc['equity'].append(dict(date=acc['anchor'], equity=capital, cash=capital, gross=0, positions=0,
+                                  benchmark=capital))
+    prev = acc['last_processed']
+    peer_ready = peer_calendar(acc)
+    for day in sessions_between(dt.date.fromisoformat(prev), target):
+        day = day.isoformat()
+        if day not in book.spy:
+            acc['message'] = f'基准 SPY 尚无 {day} 日线，稍后重试'
+            break
+        pending = acc['pending'] if acc['pending'] and acc['pending']['asof'] == prev else book.plan(prev)
+        ready, lacking = peer_ready(day, prev)
+        step(acc, book, day, prev, pending, peer_ready=ready, peer_missing=lacking)
+        acc['last_processed'] = prev = day
+        acc['pending'] = None
+        if acc['status'] != 'active':
+            break
+    else:
+        acc['message'] = None
+    if acc['status'] == 'active' and (not acc['pending'] or acc['pending']['asof'] != acc['last_processed']):
+        acc['pending'] = book.plan(acc['last_processed'])
+    elif replan:
+        # Same close, same rules; only symbols whose bars arrived since are new. Keep the frozen plan
+        # unless the rebuild has fewer gaps, and only while it is still made before the open.
+        old, plan = acc['pending'], book.plan(acc['last_processed'])
+        following = next_session(dt.date.fromisoformat(plan['asof'])).isoformat()
+        if len(plan['missing']) < len(old['missing']) and plan_before_open(following, plan) is True:
+            filled = sorted(set(old['missing']) - set(plan['missing']))
+            plan['replanned'] = dict(at=plan['created'], filled=filled,
+                                     first_created=old.get('replanned', {}).get('first_created', old['created']))
+            acc['pending'] = plan
+    if problems:
+        names = '、'.join(sorted(problems)[:6])
+        acc['message'] = (acc['message'] + '；' if acc['message'] else '') + f'{len(problems)} 个标的行情不可用：{names}'
+    acc['updated'] = time.time()
+    save(acc)
+    return public(acc, now)
 
 
 # ---- views -----------------------------------------------------------------------------------
-def summary(acc):
-    p = acc['params']
-    capital = p['capital']
-    curve = acc['equity']
+def equity_metrics(curve, capital):
     value = curve[-1]['equity'] if curve else capital
     peak, drawdown = capital, 0.0
     for point in curve:
         peak = max(peak, point['equity'])
         drawdown = max(drawdown, 1 - point['equity'] / peak)
+    return dict(equity=value, return_pct=100 * (value / capital - 1), max_drawdown_pct=100 * drawdown)
+
+
+def summary(acc):
+    p = acc['params']
+    capital = p['capital']
+    curve = acc['equity']
+    metrics = equity_metrics(curve, capital)
+    value = metrics['equity']
     closed = [t for t in acc['trades'] if t['side'] == 'sell']
     rs = [t['r'] for t in closed if t['r'] is not None]
     slip, fee = p['slippage_bps'] / 1e4, p['fee_bps'] / 1e4
     open_pnl = sum(x['qty'] * x['last_close'] * (1 - slip) * (1 - fee) - x['cost'] for x in acc['positions'].values())
     bench = curve[-1].get('benchmark') if curve else None
     gross = curve[-1]['gross'] if curve else 0
-    return dict(equity=value, return_pct=100 * (value / capital - 1),
+    by_sector = defaultdict(float)
+    risk_at_close = 0.0
+    for pos in acc['positions'].values():
+        by_sector[pos['group']] += pos['qty'] * pos['last_close']
+        risk_at_close += stop_risk(pos, pos['last_close'], (1 - slip) * (1 - fee), p.get('risk_basis', 'mark'))
+    sectors = [dict(group=g, value=x, pct=100 * x / value if value > 0 else None)
+               for g, x in sorted(by_sector.items(), key=lambda pair: (-pair[1], pair[0]))]
+    extras = risk_extras([(dt.date.fromisoformat(x['date']), x['equity']) for x in curve], capital,
+                         [(dt.date.fromisoformat(t['entry_date']), t['pnl']) for t in closed])
+    return dict(**metrics, **extras, reasons=reason_counts(acc), stop_risk=risk_at_close, stop_risk_pct=100 * risk_at_close / value if value > 0 else None,
+                sectors=sectors,
                 benchmark_return_pct=100 * (bench / capital - 1) if bench else None,
-                max_drawdown_pct=100 * drawdown, closed=len(closed),
+                closed=len(closed),
                 win_rate=100 * sum(t['pnl'] > 0 for t in closed) / len(closed) if closed else None,
                 avg_r=sum(rs) / len(rs) if rs else None, realized=sum(t['pnl'] for t in closed), open_pnl=open_pnl,
                 fees=acc['totals']['fees'], interest=acc['totals']['interest'],
                 exposure_pct=100 * gross / value if value > 0 else None, cash=acc['cash'],
                 positions=len(acc['positions']), sessions=max(0, len(curve) - 1))
+
+
+def reason_counts(acc):
+    """How often each limit set a buy's size, and why planned entries were skipped (kept log days only)."""
+    def rows(codes, labels):
+        counts = defaultdict(int)
+        for code in codes:
+            counts[code] += 1
+        return [dict(code=c, label=labels.get(c, c), count=n) for c, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    days = {log['date'] for log in acc['log']}
+    limits = [t['limit'] for t in acc['trades'] if t['side'] == 'buy' and t.get('limit') and t['date'] in days]
+    skips = [x['code'] for log in acc['log'] for x in log['skipped'] if x.get('code')]
+    return dict(limits=rows(limits, LIMITS), skips=rows(skips, {**LIMITS, **SKIPS}), days=len(days),
+                since=min(days) if days else None)
 
 
 def public(acc, now=None):
@@ -569,6 +869,7 @@ def public(acc, now=None):
     out['pool_label'] = POOL_LABELS.get(acc['params']['pool'], acc['params']['pool'])
     out['strategy_name'] = NAMES.get(acc['params']['strategy'], acc['params']['strategy'])
     out['mode_label'] = MODES[acc['params'].get('leverage_mode', 'fixed')]
+    out['limit_labels'] = LIMITS
     out['updating'] = acc['id'] in RUNNING
     try:
         target = latest_settled(now)
@@ -581,13 +882,58 @@ def public(acc, now=None):
     return out
 
 
+def comparison_results(accounts):
+    by_track = defaultdict(dict)
+    for acc in accounts:
+        if acc.get('comparison') in COMPARISONS:
+            by_track[acc['comparison']][acc['role']] = acc
+    results = []
+    for key, (name, pool, strategy) in COMPARISONS.items():
+        members = by_track[key]
+        curves = {role: {p['date']: p for p in a['equity']} for role, a in members.items()}
+        dates = sorted(set.intersection(*(set(c) for c in curves.values()))) if len(curves) == 2 else []
+        dates = dates if len({a['anchor'] for a in members.values()}) == 1 else []
+        matched = sum(all(c[d].get('paired_session') for c in curves.values()) for d in dates[1:])
+        next_ready = None
+        asofs = {a['last_processed'] for a in members.values()}
+        if len(members) == 2 and len(asofs) == 1:
+            asof = next(iter(asofs))
+            try:
+                following = next_session(dt.date.fromisoformat(asof)).isoformat()
+                if all(a['status'] == 'active' and a.get('pending') and a['pending']['asof'] == asof
+                       and plan_ready(following, a['pending']) for a in members.values()):
+                    next_ready = following
+            except ValueError:
+                pass  # Outside the published calendar there is no verified upcoming session.
+        snapshots = {}
+        for role, account in members.items():
+            metrics = equity_metrics([curves[role][d] for d in dates], account['params']['capital']) if matched else None
+            closed = sum(t['side'] == 'sell' and t['date'] <= dates[-1] for t in account['trades']) if matched else None
+            snapshots[role] = dict(id=account['id'], strategy=account['params']['strategy'], status=account['status'],
+                                   metrics=metrics, closed=closed, last_processed=account['last_processed'])
+        results.append(dict(id=key, name=name, pool=pool, candidate=strategy, baseline='trend_runner',
+                            members=snapshots, from_date=dates[0] if dates else None, through=dates[-1] if dates else None,
+                            matched_days=matched, skipped_days=max(0, len(dates) - 1 - matched), next_ready=next_ready))
+    return results
+
+
 def list_accounts():
+    accounts = all_accounts()
     rows = []
-    for acc in all_accounts():
+    for acc in accounts:
+        p = acc['params']
+        strategy = NAMES.get(p['strategy'], p['strategy'])
+        pair = COMPARISONS.get(acc.get('comparison'))
+        # The list shows what tells accounts apart first: the role in a pair, then the rule.
         rows.append(dict(id=acc['id'], name=acc['name'], created=acc['created'], status=acc['status'],
-                         anchor=acc['anchor'], last_processed=acc['last_processed'], params=acc['params'],
+                         strategy_name=strategy, pool_label=POOL_LABELS.get(p['pool'], p['pool']),
+                         role=acc.get('role'), comparison_label=pair[0] if pair else None,
+                         custom_name=None if pair or acc['name'].startswith(strategy) else acc['name'],
+                         anchor=acc['anchor'], last_processed=acc['last_processed'], params=p,
                          summary=summary(acc), updating=acc['id'] in RUNNING))
-    return dict(accounts=rows, defaults={k: v[0] for k, v in FIELDS.items()},
+    return dict(accounts=rows, comparisons=comparison_results(accounts), limit_labels=LIMITS, skip_labels=SKIPS,
+                defaults={**{k: v[0] for k, v in FIELDS.items()}, **RISK_DEFAULTS}, allocations=ALLOCATIONS,
+                risk_bases=RISK_BASES,
                 limits={k: [v[1], v[2]] for k, v in FIELDS.items()}, pools=POOL_LABELS,
                 strategies=[dict(id=s['id'], name=s['name']) for s in STRATEGIES], modes=MODES,
                 regime=dict(neutral=regime.NEUTRAL, headwind=regime.HEADWIND), version=VERSION)

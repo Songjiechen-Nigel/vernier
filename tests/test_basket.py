@@ -47,6 +47,14 @@ class BasketTests(unittest.TestCase):
   result=basket.evaluate(histories,'medium',PARAMS)
   self.assertIn('NEW',result['excluded']);self.assertNotIn('NEW',result['symbols'])
   self.assertEqual(result['coverage'],{'used':3,'requested':4})
+ def test_sparse_holdout_is_excluded_from_all_rules_and_coverage(self):
+  histories={f'S{k}':daily(k,n=211) for k in range(4)}
+  histories['S3']=histories['S3'][:110]+histories['S3'][-1:]
+  result=basket.evaluate(histories,'medium',PARAMS)
+  self.assertEqual(result['coverage'],{'used':3,'requested':4})
+  self.assertIn('S3',result['excluded'])
+  for row in result['results']:
+   self.assertEqual(set(result['symbols']),{x['symbol'] for x in row['symbols']})
  def test_too_few_symbols_rejected(self):
   with self.assertRaises(ValueError):basket.evaluate({'A':daily(1),'B':daily(2)},'medium',PARAMS)
  def test_resolve_custom_validation(self):

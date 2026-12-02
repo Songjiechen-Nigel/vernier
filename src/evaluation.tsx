@@ -20,7 +20,7 @@ const pct=(value?:number)=>value==null?'—':(value>0?'+':'')+value.toFixed(2)+'
 const pp=(value?:number)=>value==null?'—':(value>0?'+':'')+value.toFixed(2)+' pp';
 const number=(value?:number)=>value==null?'—':value.toLocaleString('en-US',{maximumFractionDigits:2});
 const local=(t:number)=>new Date(t*1000).toLocaleString('zh-CN',{
-  timeZone:'America/Chicago',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false,
+  timeZone:'America/New_York',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false,
 });
 
 export function Scorecards({useData, request}: {useData:DataHook;request:Request}) {
@@ -57,7 +57,7 @@ export function Scorecards({useData, request}: {useData:DataHook;request:Request
             setId(e.target.value);setShowMissed(false);setOffset(0);setProblem('');
           }}>
             {list.data.map((item:Payload)=><option key={item.id} value={item.id}>
-              {local(item.created)} CT · {markets[item.group]} · {horizons[item.horizon]} · {item.scope==='fixed'?'固定池':item.scope==='hot'?'热门批次':item.scope==='page'?'本页':'全组'} · {item.ready}/{item.total}
+              {local(item.created)} ET · {markets[item.group]} · {horizons[item.horizon]} · {item.scope==='fixed'?'固定池':item.scope==='hot'?'热门批次':item.scope==='page'?'本页':'全组'} · {item.ready}/{item.total}
             </option>)}
           </select></label>:<p>{list.loading?'正在读取扫描记录…':'还没有成绩单。到「机会雷达」完成一次手动扫描即可。'}</p>}
         {selected&&<div className="evidence-cards">

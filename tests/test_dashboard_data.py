@@ -22,10 +22,16 @@ class DashboardDataTests(unittest.TestCase):
             'Y|BRK.B|Berkshire Hathaway Common Stock|N|N|N\n'
             'Y|TEST|Test stock|Q|N|Y\n'
             'Y|ABCW|Example Warrants|Q|N|N\n'
+            'Y|ABCR|Example Acquisition Corp - Right|Q|N|N\n'
+            'Y|ABCN|Example Inc. 5.10% Subordinated Notes due 2049|N|N|N\n'
+            'Y|ABCB|Example Power, LLC First Mortgage Bonds, 5.50% Series due April 1, 2066|N|N|N\n'
+            'Y|ABCT|Synthetic Fixed-Income Securities, Inc. STRATS Trust|N|N|N\n'
+            'Y|AMX|America Movil American Depositary Shares (each representing the right to receive 20 shares)|N|N|N\n'
+            'Y|BHV|BlackRock Virginia Municipal Bond Trust|A|N|N\n'
             'File Creation Time: 1120202621:33|||||\n'
         )
         by_symbol = {x['symbol']: x for x in directory['items']}
-        self.assertEqual(set(by_symbol), {'VOO', 'UPRO', 'BRK.B'})
+        self.assertEqual(set(by_symbol), {'VOO', 'UPRO', 'BRK.B', 'AMX', 'BHV'})
         self.assertTrue(by_symbol['UPRO']['review'])
         self.assertFalse(by_symbol['VOO']['review'])
 

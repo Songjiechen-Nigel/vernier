@@ -4,6 +4,7 @@ from pathlib import Path
 import random
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
@@ -36,6 +37,16 @@ def upto(bars, day):
 
 
 class PaperTests(unittest.TestCase):
+    def test_open_plan_timestamp_distinguishes_forward_and_reconstructed_days(self):
+        params, _ = paper.setup({})
+        acc = dict(params=params, cash=params['capital'], positions={}, totals={'interest': 0},
+                   equity=[], log=[], status='active')
+        book = SimpleNamespace(spy={})
+        for stamp in (at('2026-11-27', 14), at('2026-11-30', 10), None):
+            plan = dict(created=stamp.timestamp() if stamp else None, entries=[], exits=[])
+            paper.step(acc, book, '2026-11-30', '2026-11-27', plan)
+        self.assertEqual([row['plan_before_open'] for row in acc['log']], [True, False, None])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = patch.object(market, 'DB', Path(self.tmp.name) / 'paper.sqlite')
@@ -53,7 +64,8 @@ class PaperTests(unittest.TestCase):
 
     def account(self, pool, body, created, data):
         with patch.object(paper, 'POOLS', pool):
-            acc = paper.create(dict(body, pool='stock'), now=created, start=False)
+            acc = paper.create({'allocation': 'ranked', 'portfolio_risk_cap': 0, 'sector_cap': 0,
+                                **body, 'pool': 'stock'}, now=created, start=False)
         return acc['id']
 
     def advance(self, ident, pool, now, data):
@@ -222,6 +234,190 @@ class PaperTests(unittest.TestCase):
         paper.delete(ident)
         with self.assertRaises(ValueError):
             paper.load(ident)
+
+    def test_equal_risk_redistributes_after_sector_cap_without_using_symbol_order(self):
+        def candidate(symbol, group, rate):
+            return dict(symbol=symbol, group=group, cost_per_risk=rate, max_risk=50)
+
+        entries = [candidate('A', 'tech', 50), candidate('B', 'tech', 25), candidate('C', 'health', 50)]
+        room = {'tech': 1200, 'health': 2000}
+        for order in (entries, entries[::-1]):
+            self.assertEqual(paper.equal_risk(order, 60, 4000, room), {'A': 16, 'B': 16, 'C': 28})
+
+    def test_open_risk_budget_counts_existing_positions_and_sector_exposure(self):
+        entries = [dict(symbol=s, group=g, cost_per_risk=50, max_risk=50) for s, g in [('A', 'tech'), ('B', 'health')]]
+        positions = {'HELD': dict(qty=15, stop=95, group='tech')}
+        limits = dict(allocation='equal_risk', portfolio_risk_cap=1, sector_cap=20)
+        self.assertEqual(paper.entry_sizes(entries, positions, {'HELD': 100}, 10000, 8500, 1, limits, 1),
+                         {'A': 10, 'B': 15})
+        self.assertEqual(paper.entry_sizes(entries, positions, {'HELD': 100}, 10000, 8500, 1,
+                                          dict(limits, portfolio_risk_cap=.5), 1), {'A': 0, 'B': 0})
+
+    def test_comparison_creation_is_idempotent_and_late_peer_blocks_both_sides(self):
+        pools = {'stock': {'AAA': '测试'}, 'etf': {'AAA': '测试'}}
+        data = {'SPY': series(9), 'AAA': series()}
+        first = at('2026-11-27', 16)
+        with patch.object(paper, 'POOLS', pools), patch.object(paper.Book, 'observe', return_value={
+            'enter': True, 'exit': False, 'atr': 1, 'score': 100, 'close': 100,
+        }):
+            created = paper.start_comparisons(first, start=False)
+            ids = {a['id'] for a in created['accounts']}
+            self.assertEqual(len(ids), 4)
+            self.assertEqual({a['id'] for a in paper.start_comparisons(first, start=False)['accounts']}, ids)
+            self.assertTrue(all(a['params']['forward_only'] and a['params']['portfolio_risk_cap'] == 2
+                                and a['params']['allocation'] == 'equal_risk' for a in created['accounts']))
+            pair = ['etf-macd-' + role for role in ('candidate', 'baseline')]
+            def advance(ident, when):
+                with patch.object(paper.time, 'time', return_value=when.timestamp()):
+                    return self.advance(ident, pools, when, data)
+            advance(pair[0], first)
+            for ident in pair:
+                got = advance(ident, at('2026-11-30', 18))
+                self.assertFalse(got['equity'][-1]['paired_session'])
+                self.assertFalse(got['trades'])
+            waiting = paper.list_accounts()['comparisons'][0]
+            self.assertEqual((waiting['matched_days'], waiting['next_ready']), (0, '2026-12-01'))
+            for ident in pair:
+                got = advance(ident, at('2026-12-01', 18))
+                self.assertTrue(got['equity'][-1]['paired_session'])
+                self.assertEqual(got['trades'][0]['date'], '2026-12-01')
+            trial = paper.list_accounts()['comparisons'][0]
+            self.assertEqual((trial['matched_days'], trial['skipped_days'], trial['through']), (1, 1, '2026-12-01'))
+            self.assertIsNotNone(trial['members']['candidate']['metrics'])
+
+    def test_stop_while_bars_download_wins_and_the_run_leaves_the_account_alone(self):
+        pool = {'stock': {'AAA': '测试'}}
+        data = {'SPY': series(9), 'AAA': series()}
+        ident = self.account(pool, {}, at('2026-04-01', 17), data)
+
+        def loader(_pool, target):
+            paper.stop(ident)  # another request while the download runs; the lock must be free
+            return {k: upto(v, target.isoformat()) for k, v in data.items()}, {}
+        with patch.object(paper, 'POOLS', pool):
+            acc = paper.advance(ident, at('2026-04-06', 18), loader)
+        self.assertEqual((acc['status'], acc['last_processed'], acc['equity']), ('stopped', '2026-04-01', []))
+
+    def test_pair_leaves_out_only_the_symbols_either_side_lacked(self):
+        pools = {'stock': {'AAA': '测试', 'BBB': '测试'}, 'etf': {'AAA': '测试', 'BBB': '测试'}}
+        full = {'SPY': series(9), 'AAA': series(), 'BBB': series(7)}
+        late = dict(full, BBB=[b for b in full['BBB']
+                               if dt.datetime.fromtimestamp(b['time'], NY).date().isoformat() != '2026-11-30'])
+
+        def observe(book, symbol, day):
+            bar = book.bar(symbol, day)
+            return bar and dict(enter=day == '2026-11-30', exit=False, atr=1, score=100, close=bar['close'])
+        first = at('2026-11-27', 16)
+        with patch.object(paper, 'POOLS', pools), patch.object(paper.Book, 'observe', observe):
+            paper.start_comparisons(first, start=False)
+            pair = ['etf-macd-candidate', 'etf-macd-baseline']
+
+            def advance(ident, when, data):
+                with patch.object(paper.time, 'time', return_value=when.timestamp()):
+                    return self.advance(ident, pools, when, data)
+            for ident in pair:
+                advance(ident, first, full)
+            advance(pair[0], at('2026-11-30', 18), full)
+            advance(pair[1], at('2026-11-30', 18), late)       # the baseline's close lacks BBB
+            got = {ident: advance(ident, at('2026-12-01', 18), full) for ident in pair}
+        for ident, acc in got.items():
+            day = acc['log'][0]  # newest first
+            self.assertTrue(acc['equity'][-1]['paired_session'], ident)
+            self.assertIn('AAA', day['buys'], ident)
+            self.assertNotIn('BBB', day['buys'], ident)
+        self.assertEqual([x['code'] for x in got[pair[0]]['log'][0]['skipped'] if x['symbol'] == 'BBB'], ['pair_missing'])
+        self.assertEqual(got[pair[1]]['equity'][-1]['plan_missing'], ['BBB'])
+
+    def test_plan_with_missing_bars_is_rebuilt_before_the_open(self):
+        pool = {'stock': {'AAA': '测试', 'BBB': '测试'}}
+        full = {'SPY': series(9), 'AAA': series(), 'BBB': series(7)}
+        late = dict(full, BBB=[b for b in full['BBB']
+                               if dt.datetime.fromtimestamp(b['time'], NY).date().isoformat() != '2026-11-30'])
+        ident = self.account(pool, dict(forward_only=True), at('2026-11-27', 17), full)
+        asked = []
+
+        def advance(when, data):
+            def loader(_pool, target, fresh=()):
+                asked.append(set(fresh))
+                return {k: upto(v, target.isoformat()) for k, v in data.items()}, {}
+            with patch.object(paper, 'POOLS', pool), patch.object(paper.time, 'time', return_value=when.timestamp()):
+                return paper.advance(ident, when, loader)
+
+        advance(at('2026-11-27', 17), full)
+        acc = advance(at('2026-11-30', 18), late)
+        self.assertEqual(acc['pending']['missing'], ['BBB'])
+        frozen = acc['pending']['created']
+        self.assertTrue(paper.replan_due(paper.load(ident), at('2026-12-01', 3)))
+        self.assertFalse(paper.replan_due(paper.load(ident), at('2026-12-01', 9, 29)))
+        acc = advance(at('2026-12-01', 3), late)            # still missing: the frozen plan stays
+        self.assertEqual((acc['pending']['created'], asked[-1]), (frozen, {'BBB'}))
+        acc = advance(at('2026-12-01', 4), full)
+        self.assertEqual(acc['pending']['missing'], [])
+        self.assertEqual(acc['pending']['replanned']['filled'], ['BBB'])
+        self.assertEqual(acc['pending']['replanned']['first_created'], frozen)
+        self.assertFalse(paper.replan_due(paper.load(ident), at('2026-12-01', 5)))
+        calls = len(asked)
+        advance(at('2026-12-01', 5), full)                 # nothing left to fill: no reload
+        self.assertEqual(len(asked), calls)
+        acc = advance(at('2026-12-01', 18), full)
+        self.assertTrue(acc['equity'][-1]['plan_ready'])
+        self.assertTrue(any('BBB' in note and '开盘前补齐' in note for note in acc['log'][0]['notes']))
+
+    def test_stale_copy_is_asked_again_within_the_retry_limit(self):
+        calls = []
+
+        def history(symbol, _interval, not_before=None, ttl=None):
+            calls.append((symbol, ttl))
+            stale = symbol == 'SPY' and ttl != paper.RETRY
+            return dict(stale=stale, error=None, bars=[] if stale else [dict(time=1)])
+        with patch.object(paper, 'POOLS', {'stock': {'AAA': '测试', 'BBB': '测试'}}), \
+                patch.object(paper.market, 'history', side_effect=history):
+            bars, problems = paper.load_histories('stock', dt.date(2026, 12, 1), fresh={'BBB'})
+        self.assertEqual(calls, [('SPY', 20 * 3600), ('SPY', paper.RETRY), ('AAA', 20 * 3600), ('BBB', paper.RETRY)])
+        self.assertEqual((sorted(bars), problems), (['AAA', 'BBB', 'SPY'], {}))
+
+    def test_missed_pair_plan_still_executes_standing_stop(self):
+        params, _ = paper.setup(dict(forward_only=True))
+        position = dict(symbol='HELD', group='测试', qty=1, entry=100, entry_open=100, stop=95, initial_stop=95,
+                        target=None, last_close=100, cost=100, risk=5, held=1, entry_date='2026-11-27')
+        acc = dict(params=params, cash=params['capital']-100, positions={'HELD': position}, trades=[],
+                   totals={'fees': 0, 'interest': 0}, equity=[], log=[], status='active')
+        entry = dict(symbol='OTHER', group='测试', score=100, atr=1)
+        plan = dict(created=at('2026-11-27', 16).timestamp(), entries=[entry], exits=[])
+        book = SimpleNamespace(spy={}, bar=lambda _symbol, day: None if day!='2026-11-30'
+                               else dict(open=90, high=91, low=89, close=90, volume=1000))
+        paper.step(acc, book, '2026-11-30', '2026-11-27', plan, peer_ready=False)
+        self.assertFalse(acc['positions'])
+        self.assertEqual([(x['symbol'], x['reason']) for x in acc['trades']], [('HELD', 'gap_stop')])
+
+
+    def test_sizing_reports_the_limit_that_set_each_entry(self):
+        def candidate(symbol, group, rate, cap='risk_pct'):
+            return dict(symbol=symbol, group=group, cost_per_risk=rate, max_risk=50, cap=cap, per_risk=1, price=1, open=1)
+
+        entries = [candidate('A', 'tech', 50), candidate('B', 'tech', 25), candidate('C', 'health', 50)]
+        binds = {}
+        paper.equal_risk(entries, 60, 4000, {'tech': 1200, 'health': 2000}, binds)
+        self.assertEqual(binds, {'A': 'sector', 'B': 'sector', 'C': 'portfolio_risk'})
+        binds = {}
+        paper.equal_risk(entries, 1000, 4000, {'tech': 1e9, 'health': 1e9}, binds, 'gross')
+        self.assertEqual(binds, {'A': 'gross', 'B': 'gross', 'C': 'gross'})
+        binds = {}
+        paper.equal_risk(entries, 1000, 1e6, {'tech': 1e9, 'health': 1e9}, binds)
+        self.assertEqual(binds, {'A': 'risk_pct', 'B': 'risk_pct', 'C': 'risk_pct'})
+        binds = {}
+        sized = paper.entry_sizes([candidate('A', 'tech', 50, 'position_cap'), candidate('B', 'tech', 50)], {}, {},
+                                  10000, 3000, 1, dict(allocation='ranked'), 1, binds)
+        self.assertEqual((sized, binds), ({'A': 50, 'B': 10}, {'A': 'position_cap', 'B': 'cash'}))
+
+    def test_reason_counts_cover_kept_log_days(self):
+        acc = dict(log=[dict(date='2026-11-30', skipped=[dict(symbol='X', code='cash', why='现金已满'),
+                                                         dict(symbol='Y', why='旧记录没有原因码')])],
+                   trades=[dict(date='2026-11-30', side='buy', limit='risk_pct'), dict(date='2026-11-02', side='buy', limit='cash'),
+                           dict(date='2026-11-30', side='sell')])
+        out = paper.reason_counts(acc)
+        self.assertEqual(out['limits'], [dict(code='risk_pct', label='单笔风险', count=1)])
+        self.assertEqual(out['skips'], [dict(code='cash', label='现金', count=1)])
+        self.assertEqual((out['days'], out['since']), (1, '2026-11-30'))
 
 
 if __name__ == '__main__':

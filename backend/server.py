@@ -1,5 +1,6 @@
 """Local research server with opt-in Wi-Fi access."""
 import argparse
+import bisect
 import csv
 import datetime as dt
 import hashlib
@@ -13,13 +14,16 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlparse,parse_qs
 from pathlib import Path
 import market
+import alerts
 import basket
 import screening
 import selection
 import workspace
 import us_flow
 import crypto_flow
+import footprint
 import scorecards
+import orders
 import paper
 import portfolio
 import replay
@@ -32,6 +36,7 @@ import range_band
 import regime
 from lan_access import USERNAME, WifiAccess, load_key, wifi_network
 from strategy import HORIZONS,STRATEGIES,VERSION,features,compare
+from us_sessions import NY
 
 ROOT=Path(__file__).resolve().parents[1]
 PORT=8766
@@ -90,11 +95,23 @@ class Handler(BaseHTTPRequestHandler):
   if path=='/api/filings':return self.send(workspace.filings(int(q.get('cik','0'))))
   if path=='/api/flow/us':return self.send(us_flow.status())
   if path=='/api/flow/crypto':return self.send(crypto_flow.status())
+  if path=='/api/footprint':
+   symbol=q.get('symbol','');tf=q.get('tf','1h');item=market.find(symbol)
+   if not item:raise ValueError('未知标的')
+   if tf not in timeframes.TIMEFRAMES:raise ValueError('不支持的图表周期')
+   base=timeframes.TIMEFRAMES[tf];h=market.history(symbol,base)
+   view=h if tf==base else chart_view(symbol,tf,h)
+   bars=view['bars']+([view['forming']] if view.get('forming') else [])
+   lo,hi=int(q.get('from','0')),int(q.get('to',str(2**40)))
+   return self.send(footprint.build(symbol,tf,[b for b in bars if lo<=b['time']<=hi],item['asset']=='crypto',
+                                    rows=int(q.get('rows','16')),step=q.get('step') or None,forming=view.get('forming')))
   if path.startswith('/api/scorecards/'):return self.send(scorecards.detail(path.rsplit('/',1)[-1]))
   if path=='/api/research/daily':return self.send(research_jobs.status())
   if path=='/api/research/replay':return self.send(replay.get_report(q.get('id')))
   if path=='/api/portfolio':return self.send(portfolio.list_runs())
   if path=='/api/paper':return self.send(paper.list_accounts())
+  if path=='/api/alerts':return self.send(alerts.listing())
+  if path.startswith('/api/paper/') and path.endswith('/orders'):return self.send(orders.paper_preview(paper.load(path.split('/')[3])))
   if path.startswith('/api/paper/'):return self.send(paper.public(paper.load(path.rsplit('/',1)[-1])))
   if path.startswith('/api/portfolio/'):return self.send(portfolio.get_run(path.rsplit('/',1)[-1]))
   if path=='/api/onchain':return self.send(onchain.context(q.get('chain','Solana')))
@@ -118,7 +135,9 @@ class Handler(BaseHTTPRequestHandler):
     us=(market.find(symbol) or {}).get('asset')!='crypto'
     # The cached 10-year span (when it agrees with these bars) warms the model up before the visible window.
     try:
-     band=range_band.chart(market.with_long_history(symbol,'1d',view['bars']),view.get('forming'),regime.vix_closes() if us else None,lambda b:regime.day_of(b['time']))
+     band=range_band.chart(market.with_long_history(symbol,'1d',view['bars']),view.get('daily_open'),regime.vix_closes() if us else None,lambda b:regime.day_of(b['time']))
+     band['session_open']=market.daily_session_open(not us)
+     if view['stale']:band.update(today=None,next=None)
      band['series']=[r for r in band['series'] if r['time']>=view['bars'][0]['time']]
      view['range']=band
     except (ValueError,ZeroDivisionError,KeyError):view['range']=None
@@ -186,6 +205,10 @@ class Handler(BaseHTTPRequestHandler):
    return self.send(swing_research.run(b['id']))
   if path=='/api/portfolio':return self.send(portfolio.run(b))
   if path=='/api/paper':return self.send(paper.create(b))
+  if path=='/api/alerts':return self.send(alerts.create(b))
+  if path=='/api/alerts/import':return self.send(alerts.import_local(b.get('items')))
+  if path.startswith('/api/alerts/') and path.endswith('/delete'):return self.send(alerts.delete(path.split('/')[3]))
+  if path=='/api/paper/comparisons':return self.send(paper.start_comparisons())
   if path.startswith('/api/paper/'):
    parts=path.split('/')
    actions={'refresh':paper.refresh,'stop':paper.stop,'delete':paper.delete}
@@ -195,11 +218,15 @@ class Handler(BaseHTTPRequestHandler):
    symbol=b.get('symbol','SPY');horizon=b.get('horizon','medium')
    h=market.history(symbol,HORIZONS[horizon]['interval'],long=True)
    params={k:float(b.get(k,d)) for k,d in [('capital',10000),('fee_bps',10),('slippage_bps',5),('risk_pct',1),('max_position_pct',25)]}
-   bars=h['bars'];start=b.get('start');end=b.get('end')
-   if start:bars=[x for x in bars if x['time']>=dt.datetime.fromisoformat(start).replace(tzinfo=dt.timezone.utc).timestamp()]
-   if end:bars=[x for x in bars if x['time']<dt.datetime.fromisoformat(end).replace(tzinfo=dt.timezone.utc).timestamp()+86400]
-   result=compare(bars,horizon,**params);ident=uuid.uuid4().hex[:12]
-   result.update(id=ident,symbol=symbol,horizon=horizon,params=params,created=time.time(),source={k:v for k,v in h.items() if k!='bars'},snapshot=bars)
+   start,end=(dt.date.fromisoformat(b[k]) if b.get(k) else None for k in ('start','end'))
+   if start and end and end<start:raise ValueError('结束日期不能早于开始日期')
+   zone=dt.timezone.utc if h['asset']=='crypto' else NY
+   times=[x['time'] for x in h['bars']]
+   first=bisect.bisect_left(times,dt.datetime.combine(start,dt.time(),zone).timestamp()) if start else 0
+   last=bisect.bisect_right(times,dt.datetime.combine(end,dt.time(23,59,59),zone).timestamp()) if end else len(times)
+   bars=h['bars'][:last]  # earlier history warms the rules but does not enter the measured window
+   result=compare(bars,horizon,start_index=first,**params);ident=uuid.uuid4().hex[:12]
+   result.update(id=ident,symbol=symbol,horizon=horizon,params=params,requested_dates=dict(start=b.get('start') or '',end=b.get('end') or ''),created=time.time(),source={k:v for k,v in h.items() if k!='bars'},snapshot=bars)
    with market.db() as c:c.execute('INSERT INTO runs VALUES(?,?,?)',(ident,time.time(),json.dumps(result,allow_nan=False)))
    result.pop('snapshot');return self.send(result)
   if path=='/api/documents':
@@ -259,6 +286,8 @@ def main():
     print(f'Wi-Fi 访问 {access.url} · 用户名 {USERNAME} · 口令文件 {path}',flush=True)
    print(f'本机访问 http://127.0.0.1:{PORT}',flush=True)
    threading.Thread(target=research_jobs.run,args=(research_stop,),daemon=True).start()
+   threading.Thread(target=alerts.run,args=(research_stop,),daemon=True,name='vernier-price-alerts').start()
+   footprint.RECORDER.start()  # Coinbase public trades for exact crypto footprints
    local.serve_forever()
  except KeyboardInterrupt:
   pass
@@ -267,6 +296,7 @@ def main():
  finally:
   research_stop.set()
   crypto_flow.STOP.set()
+  footprint.RECORDER.close()
   if lan:
    lan.shutdown()
    lan.server_close()

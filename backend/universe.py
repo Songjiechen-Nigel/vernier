@@ -14,11 +14,20 @@ COINBASE = 'https://api.exchange.coinbase.com'
 COINGECKO = 'https://api.coingecko.com/api/v3/coins/markets'
 SYMBOL = re.compile(r'[A-Z0-9][A-Z0-9.\-]{0,19}\Z')
 ETF_RISK = re.compile(r'\b(?:Ultra\w*|inverse|bear|[2-9]x|[123]00%|geared|short (?!term|duration|maturity|treasury|bond))\b', re.I)
-EXCLUDED = re.compile(r'\b(?:warrants?|rights|units?|preferred|preference|debentures?|senior notes?|nextshares)\b', re.I)
+# Not common equity: warrants, rights ("Acme Corp - Right"), units, preferreds and the exchange-listed debt
+# ("5.10% Subordinated Notes due 2049", "First Mortgage Bonds", STRATS / CorTS trusts). Yahoo usually has no
+# chart for them, so they only cost a request and show up as read errors. ADR names that mention "the right
+# to receive" stay in: a single "right" counts only at the end of the name.
+EXCLUDED = re.compile(r'\b(?:warrants?|rights|units?|preferred|preference|debentures?|(?:senior|subordinated) notes?'
+                      r'|notes? due|mortgage bonds?|nextshares|corts|trust securities|strats)\b|\bright\s*$', re.I)
 _lock = threading.Lock()
 _memory = {}
 _members = {}
 _refresh_after = {}
+
+def excluded(name):
+    return bool(EXCLUDED.search(name or ''))
+
 
 def parse_directory(raw):
     lines = raw.splitlines()
@@ -32,7 +41,7 @@ def parse_directory(raw):
         if not SYMBOL.fullmatch(symbol) or row['Test Issue'] != 'N':
             continue
         etf = row['ETF'] == 'Y'
-        if not etf and (EXCLUDED.search(name) or row.get('NextShares') == 'Y'):
+        if not etf and (excluded(name) or row.get('NextShares') == 'Y'):
             continue
         # Yahoo uses a hyphen for US share classes, e.g. BRK.B -> BRK-B.
         assets[symbol] = dict(
@@ -98,7 +107,8 @@ def directory(kind):
         except ValueError as exc:
             value = dict(items=[], asof=None, source='内置关注池')
             fetched, error = None, str(exc)
-        items = {x['symbol']: x for x in value['items']}
+        # Filter again on read: a directory cached under an older rule must not wait for its refresh.
+        items = {x['symbol']: x for x in value['items'] if x.get('asset') != 'stock' or not excluded(x.get('name'))}
         for seed in UNIVERSE:
             if (seed['asset'] == 'crypto') == (kind == 'crypto'):
                 items.setdefault(seed['symbol'], seed)

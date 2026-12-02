@@ -40,6 +40,21 @@ class StrategyTests(unittest.TestCase):
   b=bars(60);b[37].update(open=100,high=100.5,low=99.5,close=100);b[38].update(open=80,high=81,low=79,close=80)
   with patch.object(s,'signals',return_value=scripted(len(b))):r=s.backtest(b,'short',fee_bps=0,slippage_bps=0)
   self.assertEqual(r['trades'][0]['reason'],'gap_stop');self.assertEqual(r['trades'][0]['exit'],80)
+ def test_entry_stop_already_through_market_uses_raw_open(self):
+  b=bars(60);b[37].update(open=100,high=100,low=100,close=100)
+  sig,_=scripted(len(b));sig[36]['atr']=.10
+  r=s.backtest(b,'short',fee_bps=0,slippage_bps=200,sig=sig)
+  self.assertEqual((r['trades'][0]['entry'],r['trades'][0]['exit'],r['trades'][0]['reason']),(102,98,'gap_stop'))
+  self.assertAlmostEqual(r['trades'][0]['r'],-1)
+ def test_explicit_empty_training_window_does_not_use_future_bars(self):
+  with self.assertRaises(ValueError):s.backtest(bars(200),'short',end_index=0)
+ def test_compare_keeps_preceding_warmup_out_of_measured_window(self):
+  b=bars(210);start=150
+  result=s.compare(b,'long',start_index=start+1)
+  self.assertEqual(result['split_time'],b[start+1+int((len(b)-start-1)*.7)]['time'])
+  for r in result['results']:
+   self.assertEqual((r['full']['start'],r['full']['bars']),(b[start+1]['time'],59))
+   self.assertEqual(r['full']['benchmark'][0]['time'],b[start+1]['time'])
  def test_trailing_stop_ratchets_from_completed_bars(self):
   b=bars(60)
   b[37].update(open=100,high=101,low=99.5,close=100.5)
@@ -258,5 +273,23 @@ class ConfidenceAndCostTests(unittest.TestCase):
   for row in s.compare(b,'medium')['results']:
    rs=[x['avg_r'] for x in row['costs']['steps'] if x['avg_r'] is not None and x['trades']==row['costs']['steps'][0]['trades']]
    self.assertTrue(all(a>=b_ for a,b_ in zip(rs,rs[1:])),row['id'])
+
+ def test_risk_extras_underwater_tail_and_trade_loss(self):
+  import datetime as dt
+  d=lambda k:dt.date(2026,1,1)+dt.timedelta(days=k)
+  points=[(d(1),110),(d(2),100),(d(3),105),(d(4),111),(d(5),90),(d(6),95)]
+  x=s.risk_extras(points,100,[(d(2),-5),(d(5),-10),(d(6),4)])
+  self.assertEqual((x['underwater_days'],x['underwater_open']),(3,True))
+  self.assertAlmostEqual(x['worst_day_pct'],100*(90/111-1))
+  self.assertEqual((x['worst_days'],x['return_days']),(1,6))
+  self.assertAlmostEqual(x['max_trade_loss_pct'],100*10/111)
+  flat=s.risk_extras([(d(1),100),(d(2),100)],100)
+  self.assertEqual((flat['underwater_days'],flat['max_trade_loss_pct']),(0,None))
+
+ def test_backtest_reports_recovery_and_tail_metrics(self):
+  m=s.backtest(bars(),'medium')['metrics']
+  for key in ('underwater_days','worst_day_pct','max_trade_loss_pct','benchmark_underwater_days'):
+   self.assertIn(key,m)
+  self.assertGreaterEqual(m['underwater_days'],0)
 
 if __name__=='__main__':unittest.main()

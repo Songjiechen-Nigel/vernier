@@ -2,7 +2,7 @@ import {useEffect, useRef, useState} from 'react';
 import {createChart,LineSeries,HistogramSeries, type UTCTimestamp} from 'lightweight-charts';
 import {Activity, Layers, Radio, RefreshCw} from 'lucide-react';
 import type {DataHook,Payload} from './research';
-import {alpha, chartOptions, palette} from './theme';
+import {alpha, chartOptions, easternTime, palette} from './theme';
 
 const number=(v:number|null|undefined,d=2)=>v==null?'—':v.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
 const pct=(v:number|null|undefined)=>v==null?'—':(v>0?'+':'')+number(v)+'%';
@@ -73,7 +73,8 @@ function DeltaChart({bars}:{bars:Payload[]}) {
   const host=useRef<HTMLDivElement>(null);
   useEffect(()=>{
     if (!host.current||!bars.length) return;
-    const chart=createChart(host.current,chartOptions({timeScale:{timeVisible:true,secondsVisible:false}}));
+    const et=easternTime(true);
+    const chart=createChart(host.current,chartOptions({timeScale:{timeVisible:true,secondsVisible:false,...et.timeScale},localization:et.localization}));
     const total=chart.addSeries(LineSeries,{color:palette.ice,lineWidth:2,title:'CVD'});
     const delta=chart.addSeries(HistogramSeries,{priceScaleId:'',priceLineVisible:false});
     delta.priceScale().applyOptions({scaleMargins:{top:.73,bottom:0}});

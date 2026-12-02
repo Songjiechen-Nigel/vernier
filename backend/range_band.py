@@ -100,7 +100,7 @@ def bands(bars, forming=None, vix=None, day=None):
     by_index[t] = the close-anchored band of bar t (t = len(bars) is `next`).
     """
     n = len(bars)
-    empty = dict(series=[], today=None, next=None, coverage=None, by_index=[None] * (n + 1))
+    empty = dict(series=[], today=None, next=None, coverage=None, close_coverage=None, by_index=[None] * (n + 1))
     if n <= WARM + MIN_FIT or any(min(b['open'], b['high'], b['low'], b['close']) <= 0 for b in bars):
         return empty
     X = _features(bars)
@@ -109,6 +109,7 @@ def bands(bars, forming=None, vix=None, day=None):
     open_u, open_d = _Pool(), _Pool()
     close_u, close_d = {None: _Pool()}, {None: _Pool()}
     series, by_index, today = [], [None] * (n + 1), None
+    close_hits = collections.deque(maxlen=COVERAGE_SPAN)
 
     def excursions(b, base):
         return (math.log(max(EPS, (b['high'] - base) / base)), math.log(max(EPS, (base - b['low']) / base)))
@@ -147,6 +148,10 @@ def bands(bars, forming=None, vix=None, day=None):
                 today = dict(time=forming['time'], hi=_round(hi), lo=_round(lo), anchor=forming['open'])
             break
         b = bars[t]
+        prediction = by_index[t]
+        if prediction:
+            hi, lo = prediction['hi'], prediction['lo']
+            close_hits.append((hi[0] <= b['high'] <= hi[2], lo[0] <= b['low'] <= lo[2]))
         if len(open_u) >= MIN_RESID:
             hi, lo = open_band(b['open'], mu, md)
             series.append(dict(time=b['time'], hi=_round(hi), lo=_round(lo),
@@ -160,7 +165,10 @@ def bands(bars, forming=None, vix=None, day=None):
     recent = series[-COVERAGE_SPAN:]
     coverage = dict(high=sum(r['hit_high'] for r in recent) / len(recent), low=sum(r['hit_low'] for r in recent) / len(recent),
                     count=len(recent)) if recent else None
-    return dict(series=series, today=today, next=None if forming else by_index[n], coverage=coverage, by_index=by_index)
+    close_coverage = dict(high=sum(hi for hi, _ in close_hits) / len(close_hits), low=sum(lo for _, lo in close_hits) / len(close_hits),
+                          count=len(close_hits)) if close_hits else None
+    return dict(series=series, today=today, next=None if today else by_index[n], coverage=coverage,
+                close_coverage=close_coverage, by_index=by_index)
 
 
 def chart(bars, forming=None, vix=None, day=None):

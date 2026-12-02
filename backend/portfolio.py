@@ -14,7 +14,7 @@ import math
 from strategy import HORIZONS, STRATEGIES, reward_for, score_factors, signals
 from universe import find
 
-VERSION = 'portfolio-1.1'
+VERSION = 'portfolio-1.2'
 
 def setup(body):
     rows=body.get('universe',[])
@@ -171,7 +171,7 @@ def simulate(tables, dates, previous, groups, params, low_turnover):
                         continue
                     stop=obs['stop']
                     distance=price-stop
-                risk=price*(1+fee)-stop*(1-slip)*(1-fee)
+                risk=price*(1+fee)-min(stop,opening)*(1-slip)*(1-fee)
                 group=groups[symbol]
                 budget=min(cash,opening_equity/max(params['top_k'],1),
                            opening_equity*params['position_cap']/100,
@@ -190,7 +190,9 @@ def simulate(tables, dates, previous, groups, params, low_turnover):
                                    qty=qty,fee=qty*price*fee,pnl=None))
         for symbol,p in list(positions.items()):
             bar=bars[symbol]
-            if bar['low']<=p['stop']:
+            if bar['open']<=p['stop']:
+                sell(symbol,bar['open'],'gap_stop')
+            elif bar['low']<=p['stop']:
                 sell(symbol,p['stop'],'stop_loss')
             elif bar['high']>=p['target']:
                 sell(symbol,p['target'],'take_profit')

@@ -10,7 +10,7 @@ const RESEARCH_STATUS: Record<string,string> = {
 };
 const fmt=(x?:number,d=2) => x==null?'—':x.toFixed(d);
 const date=(value:number) => new Date(value*1000).toLocaleString('zh-CN',{
-  timeZone:'America/Chicago',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',
+  timeZone:'America/New_York',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',
 });
 
 function SwingResearch({snapshot,request}:{snapshot:string;request:(path:string,body?:Payload)=>Promise<any>}) {
@@ -164,7 +164,7 @@ export function ReplayLab({useData,request}:{useData:DataHook;request:(path:stri
         {!!replay.data?.runs.length&&<label>保存的回放<select aria-label="保存的回放" value={ident}
           onChange={e=>setIdent(e.target.value)}>
           <option value="">最新结果</option>
-          {replay.data.runs.map((run:Payload)=><option key={run.id} value={run.id}>{date(run.created)} CT · {run.id}</option>)}
+          {replay.data.runs.map((run:Payload)=><option key={run.id} value={run.id}>{date(run.created)} ET · {run.id}</option>)}
         </select></label>}
         {report&&<p className="fineprint">{report.first} 至 {report.last} · 留出起点 {report.cutoff} · 股票 {report.coverage.stock}/60 · ETF {report.coverage.etf}/15 · 快照 {report.snapshot_hash.slice(0,12)}</p>}
         {report&&Object.keys(report.issues).length>0&&<details><summary>数据来源提示</summary><ul>

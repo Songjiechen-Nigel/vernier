@@ -1,4 +1,6 @@
 """Causal, long-only research rules. No broker integration or order submission."""
+import bisect
+import datetime
 import math
 import hashlib
 import json
@@ -7,7 +9,7 @@ from indicators import macd as macd_lines, stage as stage_lines
 
 VERSION = 'vector-0.1.0'
 # Backtest accounting/report version; rule signals (VERSION) are unchanged.
-BACKTEST_VERSION = 'vector-bt-0.5'
+BACKTEST_VERSION = 'vector-bt-0.7'
 # With doubled friction a rule must still earn this much per unit of initial risk to pass.
 STRESS_MIN_R = 0.05
 # Holdout cost sweep: multiples of the chosen fee and slippage (1x is the holdout, 2x the stress run).
@@ -57,7 +59,7 @@ STRATEGIES = [
  {'id':'trend_runner','name':'双均线 · 不设止盈','tag':'趋势跟随','variant_of':'trend','take_profit':False,'description':'入场与双均线相同；不设固定止盈，只用 ATR 初始止损、跌破慢均线或最长持有期退出，让盈利单继续持有。10 年股票池复测中平均 R 高于固定目标版本，仍待前向验证。'},
  {'id':'trend_aligned','name':'双均线 · 趋势对齐','tag':'趋势跟随','variant_of':'trend','take_profit':False,'entry_filter':'stage2','description':'入场与「不设止盈」相同，但只在信号 K 线处于阶段 2A / 2B 时买入：收盘 ≥ EMA10 ≥ EMA20 ≥ SMA50、EMA10 向上，且离 50 日线不到 7 倍 ATR。10 年日线 2020–2026 逐年测试中股票池平均 R +0.17 → +0.23、ETF 池 +0.05 → +0.14，交易约少 40%，逐年并不稳定；只在日线验证过，候选变体，仍待前向观察。'},
  {'id':'breakout','name':'20 周期突破','tag':'动量突破','description':'收盘突破此前 20 根最高价，且处于慢均线上方；不使用当前 K 线作为突破阈值。'},
- {'id':'macd_zero','name':'MACD 零轴下金叉','tag':'动能转向','take_profit':False,'description':'MACD（12/26/9）在零轴下方上穿信号线，下一根开盘买入：下跌趋势里动能先转向。不设固定止盈，死叉、ATR 初始止损或最长持有期退出。10 年日线复测在股票池与 ETF 池留出期均为正期望，扣除买入持有后信息比率为正；仅日线验证过，候选规则，仍待前向观察。'},
+ {'id':'macd_zero','name':'MACD 零轴下金叉','tag':'动能转向','take_profit':False,'description':'MACD（12/26/9）在零轴下方上穿信号线，下一根开盘买入：下跌趋势里动能先转向。不设固定止盈，死叉、ATR 初始止损或最长持有期退出。历史日线复测在股票池与 ETF 池留出期均为正期望；仍待前向观察。'},
  {'id':'chan','name':'分型回踩 · 缠论简化','tag':'结构确认','description':'三根 K 线确认底分型；更高底点、趋势向上后入场。独立简化规则，不等同于原版笔 / 中枢 / 背驰 / B1–B3。10 年股票池与 ETF 池复测均为负期望，保留作对照基线。'},
 ]
 # Variants share a base rule's signals and scores but manage exits differently; a variant with an
@@ -173,7 +175,7 @@ def backtest(bars,horizon='medium',strategy='trend',capital=10000,fee_bps=10,sli
  # Callers running many windows on one series may pass precomputed causal signals.
  if sig is None:sig,_=signals(bars,horizon,strategy)
  p=HORIZONS[horizon];reward=reward_for(strategy,horizon)
- start=max(p['slow']+1,start_index or 0);end=min(len(bars),end_index or len(bars))
+ start=max(p['slow']+1,start_index or 0);end=len(bars) if end_index is None else min(len(bars),end_index)
  if end-start<10:raise ValueError('预热后不足 10 根 K 线，请增加历史区间或缩短周期')
  fee=fee_bps/10000;slip=slippage_bps/10000;cash=capital;position=None;trades=[];curve=[];exposure=0
  def close(price,i,reason):
@@ -193,14 +195,15 @@ def backtest(bars,horizon='medium',strategy='trend',capital=10000,fee_bps=10,sli
    entry=b['open']*(1+slip);distance=max(sig[i-1]['atr']*p['atr'],entry*.015)
    stop=max(.000001,entry-distance)
    # Risk includes both commissions and estimated exit slippage, not gap guarantees.
-   per_risk=entry*(1+fee)-stop*(1-slip)*(1-fee)
+   per_risk=entry*(1+fee)-min(stop,b['open'])*(1-slip)*(1-fee)
    qty=min(cash*risk_pct/100/per_risk,cash*max_position_pct/100/(entry*(1+fee)))
    cost=qty*entry*(1+fee);cash-=cost
    position={'entry':entry,'qty':qty,'cost':cost,'risk':qty*per_risk,'stop':stop,'initial_stop':stop,'peak':entry,'target':entry+reward*distance if reward else math.inf,'time':b['time'],'index':i}
   if position:
    exposure+=1
    # If both levels touch, use stop first; never infer an optimistic OHLC path.
-   if b['low']<=position['stop']:close(position['stop'],i,'trailing_stop' if position['stop']>position['initial_stop'] else 'stop_loss')
+   if b['open']<=position['stop']:close(b['open'],i,'gap_stop')
+   elif b['low']<=position['stop']:close(position['stop'],i,'trailing_stop' if position['stop']>position['initial_stop'] else 'stop_loss')
    elif b['high']>=position['target']:close(position['target'],i,'take_profit')
    # Chandelier trail: highest high since entry minus k ATR, both known at this close, so the
    # raised level only applies from the next bar (gap below it fills at that open). Never lowers.
@@ -234,14 +237,14 @@ def summarize(trades,curve,benchmark,capital,exposure_pct):
  rel=relative_stats(curve,benchmark,capital)
  return {'return_pct':100*(final/capital-1),'max_drawdown_pct':dd*100,'win_rate':100*w if n else None,'trades':n,'profit_factor':sum(wins)/abs(sum(losses)) if losses else None,'expectancy':sum(pnl)/n if n else None,'win_interval':[max(0,mid-rad)*100,min(1,mid+rad)*100] if n else None,'benchmark_return_pct':100*(benchmark[-1]['value']/capital-1) if benchmark else None,'exposure_pct':exposure_pct,
   **curve_stats(curve,capital),'avg_r':sum(rs)/len(rs) if rs else None,'avg_r_interval':mean_interval(rs),'avg_bars':sum(t['bars'] for t in trades)/n if n else None,'max_consecutive_losses':worst,
-  'benchmark_max_drawdown_pct':bench['drawdown_pct'],'benchmark_sharpe':bench['sharpe'],'benchmark_cagr_pct':bench['cagr_pct'],**rel}
+  'benchmark_max_drawdown_pct':bench['drawdown_pct'],'benchmark_sharpe':bench['sharpe'],'benchmark_cagr_pct':bench['cagr_pct'],**rel,
+  **curve_extras(curve,capital,trades),'benchmark_underwater_days':curve_extras(benchmark,capital)['underwater_days'] if benchmark else None}
 
 def relative_stats(curve,benchmark,capital):
- """Beta, annualized alpha and information ratio of the curve regressed on buy-and-hold, per bar.
+ """Per-bar regression on buy-and-hold. Alpha divided by residual volatility is the appraisal ratio.
 
- A rule that only rides the market shows beta and no alpha. The information ratio (alpha over
- tracking error) barely depends on position size, so it compares rules with different exposure.
- Informational only: no check passes or fails on it. Spans under half a year are not annualized.
+ The legacy information_ratio key is retained for saved runs and existing callers.
+ Spans under half a year are not annualized.
  """
  none={'beta':None,'alpha_pct':None,'information_ratio':None,'benchmark_correlation':None}
  b={x['time']:x['value'] for x in benchmark}
@@ -284,6 +287,46 @@ def curve_stats(curve,capital):
  calmar=cagr/(dd*100) if cagr is not None and dd>1e-9 else None
  return {'cagr_pct':cagr,'sharpe':sharpe,'calmar':calmar,'drawdown_pct':dd*100}
 
+def utc_day(t):return datetime.datetime.fromtimestamp(t,datetime.timezone.utc).date()
+
+def risk_extras(points,capital,trades=()):
+ """Recovery and tail statistics on daily closes (borrowed from passivbot's metrics).
+
+ points: (date, equity) in time order; the last value of a date is its close. trades: (entry date, pnl).
+ underwater_days: longest calendar-day span from an equity peak until a later close is back at or above
+ it, the unrecovered tail included. worst_day_pct: mean of the worst 1% of daily returns, at least one
+ day. max_trade_loss_pct: largest single-trade loss as a share of equity at the close before its entry.
+ """
+ daily={}
+ for d,v in points:daily[d]=v
+ days=sorted(daily)
+ out={'underwater_days':None,'underwater_open':False,'worst_day_pct':None,'worst_days':0,'return_days':0,
+      'max_trade_loss_pct':None}
+ if days:
+  peak,peak_day,under,worst=capital,days[0],False,0
+  for d in days:
+   if daily[d]>=peak:
+    if under:worst=max(worst,(d-peak_day).days);under=False
+    peak,peak_day=daily[d],d
+   else:under=True
+  if under:worst=max(worst,(days[-1]-peak_day).days)
+  values=[capital]+[daily[d] for d in days]
+  rets=sorted(b/a-1 for a,b in zip(values,values[1:]) if a>0)
+  k=max(1,math.ceil(len(rets)*.01)) if rets else 0
+  out.update(underwater_days=worst,underwater_open=under,return_days=len(rets),worst_days=k,
+             worst_day_pct=100*sum(rets[:k])/k if k else None)
+ losses=[]
+ for entry,pnl in trades:
+  i=bisect.bisect_left(days,entry)-1
+  base=daily[days[i]] if i>=0 else capital
+  losses.append(100*max(0.0,-pnl)/base if base>0 else 0.0)
+ if losses:out['max_trade_loss_pct']=max(losses)
+ return out
+
+def curve_extras(curve,capital,trades=()):
+ return risk_extras([(utc_day(x['time']),x['value']) for x in curve],capital,
+                    [(utc_day(t['entry_time']),t['pnl']) for t in trades])
+
 def health_checks(test,stress,folds,full,extra=(),sample_rule='≥30 笔通过 · 10–29 笔证据不足 · <10 笔不可评估',costs=None):
  """Plain-language screening checklist. It never ranks strategies or claims an edge."""
  checks=[]
@@ -311,8 +354,8 @@ def health_checks(test,stress,folds,full,extra=(),sample_rule='≥30 笔通过 �
  if ir is not None or full_ir is not None:
   f=lambda v:'—' if v is None else f'{v:+.2f}'
   add('alpha','扣除 beta 后的超额（仅供参考）','info',
-      f'留出期 IR {f(ir)} · 全样本 IR {f(full_ir)} · β {m["beta"]:.2f} · α {m["alpha_pct"]:+.2f}%/年' if m.get('beta') is not None else f'留出期 IR {f(ir)}',
-      '按日收益回归到买入持有：β 是跟着大盘的部分，α 与信息比率（IR）是扣除后剩下的。IR>0 说明不只是赚大盘的钱；不计入判定')
+      f'留出期比率 {f(ir)} · 全样本比率 {f(full_ir)} · β {m["beta"]:.2f} · α {m["alpha_pct"]:+.2f}%/年' if m.get('beta') is not None else f'留出期比率 {f(ir)}',
+      '按每根 K 线收益回归到买入持有。评估比率为年化 α ÷ 年化残差波动；正值仍需检查统计不确定性')
  if costs:
   cur=costs['current_bps'];state=costs['state']
   detail={'crossed':f'约每边 {costs.get("break_even_bps") or 0:.0f} bps 时留出期平均 R 归零 · 当前 {cur:.0f} bps',
@@ -328,17 +371,17 @@ def health_checks(test,stress,folds,full,extra=(),sample_rule='≥30 笔通过 �
   ('pass','通过初筛','可以进入前向模拟；这仍不是盈利保证。'))
  return {'items':checks,'status':verdict[0],'label':verdict[1],'note':verdict[2],'passed':sum(c['status']=='pass' for c in judged),'total':len(judged)}
 
-def compare(bars,horizon,**params):
- warm=HORIZONS[horizon]['slow']+1
- split=warm+int((len(bars)-warm)*.7)
- if len(bars)-split<15:raise ValueError('历史样本不足以进行 70/30 时序验证')
+def compare(bars,horizon,start_index=None,**params):
+ start=max(HORIZONS[horizon]['slow']+1,start_index or 0)
+ split=start+int((len(bars)-start)*.7)
+ if split-start<10 or len(bars)-split<15:raise ValueError('所选区间在预热后不足以进行 70/30 时序验证')
  results=[]
  for st in STRATEGIES:
-  full=backtest(bars,horizon,st['id'],**params)
-  train=backtest(bars,horizon,st['id'],end_index=split,**params)
+  full=backtest(bars,horizon,st['id'],start_index=start,**params)
+  train=backtest(bars,horizon,st['id'],start_index=start,end_index=split,**params)
   test=backtest(bars,horizon,st['id'],start_index=split,**params)
   # Independent fixed-rule time segments; no fitting or selection on holdout.
-  edges=[warm+(len(bars)-warm)*k//3 for k in range(4)]
+  edges=[start+(len(bars)-start)*k//3 for k in range(4)]
   folds=[backtest(bars,horizon,st['id'],start_index=edges[k],end_index=edges[k+1],**params)['metrics'] for k in range(3)]
   # Same fixed rules with doubled friction; checks whether the holdout edge survives costs.
   stress=backtest(bars,horizon,st['id'],start_index=split,**cost_settings(params,2))['metrics']

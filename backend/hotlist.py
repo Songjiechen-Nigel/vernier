@@ -90,7 +90,7 @@ def short_list(rows):
 def read_saved(key):
     with closing(market.db()) as db:
         row=db.execute('SELECT payload FROM cache WHERE key=?',(key,)).fetchone()
-    return json.loads(row[0]) if row else None
+    return market.unpack(row[0]) if row else None
 
 def lookup(catalog):
     latest=None
@@ -118,7 +118,7 @@ def lookup(catalog):
     ):
         result.update(basis='closed',items=aligned)
         with closing(market.db()) as db, db:
-            db.execute('INSERT OR REPLACE INTO cache VALUES(?,?,?)',(key,at,json.dumps(result)))
+            db.execute('INSERT OR REPLACE INTO cache VALUES(?,?,?)',(key,at,market.pack(result)))
         return result
     if saved and (dating is None or dating<=latest or len(saved['items'])>=BUCKET_SIZE):
         return saved

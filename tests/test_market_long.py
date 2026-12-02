@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 from pathlib import Path
 import sys
@@ -49,6 +50,56 @@ class LongHistoryTests(unittest.TestCase):
   with patch.object(market,'get_json',side_effect=fake):
    value=market.coinbase('BTC-USD','1d',since=int(time.time())-3*DAY)
   self.assertEqual(len(calls),1);self.assertEqual(len(value['bars']),5)
+
+ def test_current_coinbase_open_is_separate_from_completed_bars(self):
+  end=20_000*DAY
+  now=end+1800
+  data=[[end-i*DAY,99,101,100,100,5] for i in range(3)]
+  with patch.object(market.time,'time',return_value=now), patch.object(market,'get_json',return_value=data):
+   history=market.history('BTC-USD','1d')
+  self.assertEqual(history['daily_open'],{'time':end,'open':100.0})
+  self.assertEqual(history['last_bar_at'],end-DAY)
+
+ def test_yahoo_daily_open_excludes_the_current_unfinished_bar(self):
+  ends=[dt.datetime(2026,11,d,9,30,tzinfo=market.NY).timestamp() for d in (24,25,27)]
+  now=dt.datetime(2026,11,27,11,tzinfo=market.NY).timestamp()
+  quote={k:[100,100,110] for k in ('open','high','low','close','volume')}
+  data={'chart':{'result':[{'timestamp':ends,'indicators':{'quote':[quote]},'meta':{}}]}}
+  with patch.object(market.time,'time',return_value=now), patch.object(market,'get_json',return_value=data):
+   history=market.history('SPY','1d')
+  self.assertEqual(history['daily_open'],{'time':ends[-1],'open':110.0})
+  self.assertEqual(history['last_bar_at'],ends[-2])
+
+ def test_yahoo_fills_a_missing_close_from_the_session_price_only(self):
+  starts=[dt.datetime(2026,11,d,9,30,tzinfo=market.NY).timestamp() for d in (27,30)]+[dt.datetime(2026,12,1,9,30,tzinfo=market.NY).timestamp()]
+  quote={'open':[100,101,668.83],'high':[102,103,667.96],'low':[99,100,660.44],'close':[101,102,None],'volume':[10,11,2529598]}
+  closing=dt.datetime(2026,12,1,16,0,3,tzinfo=market.NY).timestamp()
+  now=dt.datetime(2026,12,1,19,tzinfo=market.NY).timestamp()
+  def data(**meta):
+   return {'chart':{'result':[{'timestamp':starts,'indicators':{'quote':[quote]},'meta':meta}]}}
+  with patch.object(market.time,'time',return_value=now), patch.object(market,'get_json',return_value=data(regularMarketPrice=661.42,regularMarketTime=closing)):
+   got=market.yahoo('MA','1d')['bars']
+  self.assertEqual(len(got),3)
+  self.assertEqual({k:got[-1][k] for k in ('open','high','low','close','volume','patched')},
+                   {'open':668.83,'high':668.83,'low':660.44,'close':661.42,'volume':2529598.0,'patched':'close'})
+  self.assertNotIn('patched',got[0])
+  # A quote from before the close, or from another day, is not the session close: the row stays out.
+  for at in (dt.datetime(2026,12,1,15,59,tzinfo=market.NY).timestamp(),dt.datetime(2026,12,2,9,0,tzinfo=market.NY).timestamp()):
+   with patch.object(market.time,'time',return_value=now), patch.object(market,'get_json',return_value=data(regularMarketPrice=661.42,regularMarketTime=at)):
+    self.assertEqual(len(market.yahoo('MA','1d')['bars']),2)
+  with patch.object(market.time,'time',return_value=now), patch.object(market,'get_json',return_value=data()):
+   self.assertEqual(len(market.yahoo('MA','1d')['bars']),2)
+  # Other missing fields are never invented.
+  quote['open'][2]=None
+  with patch.object(market.time,'time',return_value=now), patch.object(market,'get_json',return_value=data(regularMarketPrice=661.42,regularMarketTime=closing)):
+   self.assertEqual(len(market.yahoo('MA','1d')['bars']),2)
+
+ def test_daily_freshness_uses_holiday_and_early_close(self):
+  last=dt.datetime(2026,11,25,16,tzinfo=market.NY).timestamp()
+  holiday=dt.datetime(2026,11,26,21,tzinfo=market.NY).timestamp()
+  early=dt.datetime(2026,11,27,13,46,tzinfo=market.NY).timestamp()
+  self.assertFalse(market.stale_bar(last,'1d',False,holiday,now=holiday))
+  self.assertTrue(market.stale_bar(last,'1d',False,early,now=early))
 
  def test_extend_merges_trims_and_refuses_mismatch(self):
   old=bars(0,10);new=bars(8*DAY,5,price=108)

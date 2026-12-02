@@ -18,7 +18,7 @@ from contextlib import closing
 import market
 from control_pool import ETFS, STOCKS
 from strategy import (BACKTEST_VERSION, COST_STEPS, HORIZONS, STRATEGIES, VERSION, backtest, cost_settings, cost_sweep,
-                      health_checks, sample_status, signals, summarize)
+                      health_checks, sample_status, signals, summarize, validate_bars)
 from universe import SYMBOL, directory
 
 MAX_SYMBOLS = 40
@@ -147,29 +147,37 @@ def evaluate(histories, horizon, params, issues=None):
     # Extra holdout runs for the cost sweep; 1x is the holdout itself and 2x the stress run.
     sweep = [k for k in COST_STEPS if k not in (1, 2)]
     capital = params['capital']
-    windows = {}
+    windows, eligible = {}, {}
     for s, bars in keep.items():
+        try:
+            validate_bars(bars)
+        except ValueError as exc:
+            excluded[s] = str(exc)
+            continue
         times = [b['time'] for b in bars]
-        windows[s] = dict(i0=index_at(times, t0), i1=bisect.bisect_right(times, t1),
-                          split=index_at(times, split_t), edges=[index_at(times, t) for t in edges_t[:3]] + [bisect.bisect_right(times, t1)])
+        first, last, split = index_at(times, t0), bisect.bisect_right(times, t1), index_at(times, split_t)
+        edges = [index_at(times, t) for t in edges_t[:3]] + [last]
+        if min(split-first, last-split, *(b-a for a,b in zip(edges,edges[1:]))) < 10:
+            excluded[s] = '共同时间窗口内某段不足 10 根 K 线'
+            continue
+        windows[s] = dict(i0=first, i1=last, split=split, edges=edges)
+        eligible[s] = bars
+    if len(eligible) < MIN_SYMBOLS:
+        raise ValueError('共同时间窗口内可完成回测的标的少于 3 个')
     results = []
     for spec in STRATEGIES:
         runs = {k: [] for k in ('full', 'train', 'test', 'stress', 'f0', 'f1', 'f2', *(f'c{k}' for k in sweep))}
         rows = []
-        for s, bars in keep.items():
+        for s, bars in eligible.items():
             w = windows[s]
-            try:
-                sig, _ = signals(bars, horizon, spec['id'])
+            sig, _ = signals(bars, horizon, spec['id'])
 
-                def go(a, b, settings=params):
-                    return backtest(bars, horizon, spec['id'], start_index=a, end_index=b, sig=sig, **settings)
-                one = dict(full=go(w['i0'], w['i1']), train=go(w['i0'], w['split']), test=go(w['split'], w['i1']),
-                           stress=go(w['split'], w['i1'], heavy),
-                           **{f'f{k}': go(w['edges'][k], w['edges'][k + 1]) for k in range(3)},
-                           **{f'c{k}': go(w['split'], w['i1'], cost_settings(params, k)) for k in sweep})
-            except ValueError as exc:
-                excluded.setdefault(s, str(exc))
-                continue
+            def go(a, b, settings=params):
+                return backtest(bars, horizon, spec['id'], start_index=a, end_index=b, sig=sig, **settings)
+            one = dict(full=go(w['i0'], w['i1']), train=go(w['i0'], w['split']), test=go(w['split'], w['i1']),
+                       stress=go(w['split'], w['i1'], heavy),
+                       **{f'f{k}': go(w['edges'][k], w['edges'][k + 1]) for k in range(3)},
+                       **{f'c{k}': go(w['split'], w['i1'], cost_settings(params, k)) for k in sweep})
             for key, run in one.items():
                 for t in run['trades']:
                     t['symbol'] = s
@@ -178,8 +186,6 @@ def evaluate(histories, horizon, params, issues=None):
             rows.append(dict(symbol=s, test_return_pct=test['return_pct'], test_trades=test['trades'],
                              test_pnl=sum(t['pnl'] for t in one['test']['trades']), test_avg_r=test['avg_r'],
                              full_return_pct=one['full']['metrics']['return_pct'], full_trades=one['full']['metrics']['trades']))
-        if len(rows) < MIN_SYMBOLS:
-            raise ValueError('可完成回测的标的少于 3 个')
         full = pool(runs['full'], capital, curves=True)
         test = pool(runs['test'], capital)
         stress = pool(runs['stress'], capital)
@@ -190,10 +196,9 @@ def evaluate(histories, horizon, params, issues=None):
                             test=test, stress=stress, folds=folds, costs=costs, symbols=rows,
                             checks=health_checks(test, stress, folds, full['metrics'], extra=basket_checks(rows),
                                                  sample_rule='≥30 笔通过 · 跨标的交易相关，有效样本少于笔数', costs=costs)))
-    first_symbol = next(iter(keep))
-    split_time = next((b['time'] for b in keep[first_symbol] if b['time'] >= split_t), None)
-    return dict(results=results, symbols=list(keep), excluded=excluded, start=t0, end=t1, split_time=split_time,
-                coverage=dict(used=len(keep), requested=len(histories) + len(issues or {})),
+    split_time = min(bars[windows[s]['split']]['time'] for s, bars in eligible.items())
+    return dict(results=results, symbols=list(eligible), excluded=excluded, start=t0, end=t1, split_time=split_time,
+                coverage=dict(used=len(eligible), requested=len(set(histories) | set(issues or {}))),
                 ranking_note='等权独立子账户的固定规则汇总，不是已验证胜率排名；反复查看留出结果仍会造成选择偏差。')
 
 

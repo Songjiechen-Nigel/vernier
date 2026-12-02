@@ -16,6 +16,7 @@ from pathlib import Path
 from statistics import NormalDist
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import range_band_accuracy as R
+import market
 from us_sessions import NY
 
 N = NormalDist()
@@ -26,7 +27,7 @@ def sessions(symbol):
     with closing(sqlite3.connect(str(R.ROOT / 'data/research.sqlite'))) as c:
         row = c.execute('select payload from cache where key=?', (f'flow:us:5m:{symbol}',)).fetchone()
     days = {}
-    for b in json.loads(row[0])['bars']:
+    for b in market.unpack(row[0])['bars']:
         t = dt.datetime.fromtimestamp(b['time'], NY)
         m = t.hour * 60 + t.minute - 570
         if 0 <= m < 390:
