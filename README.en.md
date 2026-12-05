@@ -171,7 +171,7 @@ While running, the server also collects closing scans, books paper accounts and 
 ## Project layout
 
 - `backend/`: HTTP server (`server.py`), market data and cache (`market.py`), rules and backtest engine (`strategy.py`), portfolio (`portfolio.py`), factors (`factors.py`), paper trading (`paper.py`), order safety layer (`orders.py`) and more.
-- `src/`: React frontend.
+- `src/`: React frontend. `main.tsx` is the shell (navigation, search, quick-start guide), `nav.tsx` holds page groups and routing, `shared.tsx` the formatting and data-fetching helpers, `charts.tsx` the price and equity charts, and `backtest.tsx` the strategy lab. Every other page has its own file (`research.tsx`, `selection.tsx`, `portfolio.tsx`, `factors.tsx`, `paper.tsx`, and so on); the selection, factor and paper-trading pages load on demand.
 - `tests/`: `npm test` runs all unit tests — signal causality, fills and accounting, gaps, position caps, cache fallback, factors and paper trading. CI runs them on Python 3.9 and 3.13.
 - `docs/` (Chinese): [research checklist](docs/RESEARCH_CHECKLIST.md) for any new rule or factor, [references and implementation limits](docs/RESEARCH.md), the [review log](docs/REVIEW_2026-11.md) with every change and experiment result, `experiments/` with reproducible research scripts, and `promo/` with the promo material.
 - `data/`: local database, password and cache, ignored by git. Back it up by copying the whole folder while the server is stopped.

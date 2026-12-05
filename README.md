@@ -169,7 +169,7 @@
 ## 项目结构
 
 - `backend/`：HTTP 服务（`server.py`）、行情与缓存（`market.py`）、规则与回测引擎（`strategy.py`）、组合（`portfolio.py`）、因子（`factors.py`）、模拟盘（`paper.py`）、下单安全层（`orders.py`）等。
-- `src/`：React 前端。
+- `src/`：React 前端。`main.tsx` 是外壳（导航、搜索、快速上手），`nav.tsx` 管页面分组与路由，`shared.tsx` 放格式化和取数工具，`charts.tsx` 放 K 线与净值图，`backtest.tsx` 是策略实验室；其余页面各占一个文件（`research.tsx`、`selection.tsx`、`portfolio.tsx`、`factors.tsx`、`paper.tsx` 等），选股、因子、模拟盘等页面按需加载。
 - `tests/`：`npm test` 运行全部单元测试，覆盖信号因果性、成交与会计、跳空、仓位上限、缓存回退、因子与模拟盘。CI 在 Python 3.9 和 3.13 上运行。
 - `docs/`：[研究守则](docs/RESEARCH_CHECKLIST.md)（新策略、新因子按它做）、[参考研究与实现边界](docs/RESEARCH.md)、[复盘](docs/REVIEW_2026-11.md)（每次改动和实验结论）、`experiments/`（可复现的研究脚本）、`promo/`（宣传素材）。
 - `data/`：本地数据库、口令和缓存，已被 git 忽略。备份时停服务后复制整个目录。
