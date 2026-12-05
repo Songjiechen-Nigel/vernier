@@ -30,7 +30,7 @@ class BasketTests(unittest.TestCase):
    # Independent equal sleeves: pooled final equity equals total capital plus all realized P&L.
    self.assertAlmostEqual(full['equity'][-1]['value'],4*10000+sum(t['pnl'] for t in full['trades']),places=6)
    judged={c['id'] for c in r['checks']['items'] if c['status']!='info'}
-   self.assertEqual(judged,{'sample','expectancy','stress','stability','risk_adjusted','breadth','leave_best_out'})
+   self.assertEqual(judged,{'sample','expectancy','stress','stability','risk_adjusted','one_trade','breadth','leave_best_out'})
    self.assertEqual(r['checks']['total'],len(judged))  # the beta / alpha line is shown but never judged
    self.assertTrue(all('symbol' in t for t in full['trades']))
  def test_common_split_keeps_holdout_after_cut(self):

@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {AreaSeries, createChart, type UTCTimestamp} from 'lightweight-charts';
-import {chartOptions, palette} from './theme';
-import {Activity, ArrowDown, ArrowUp, ArrowUpRight, ChevronLeft, ChevronRight, Database, Flame, FlaskConical, LoaderCircle, ScanLine, Search, ShieldCheck, Square, Target, TrendingUp, TriangleAlert, Waves} from 'lucide-react';
+import {palette, resultChartOptions} from './theme';
+import {Activity, ArrowDown, ArrowUp, ArrowUpRight, Bookmark, ChevronLeft, ChevronRight, Database, Flame, FlaskConical, LoaderCircle, ScanLine, Search, ShieldCheck, Square, Target, TrendingUp, TriangleAlert, Waves} from 'lucide-react';
 
 export type Payload = Record<string, any>;
 export type DataHook = (path: string, interval?: number) => {data: any; error: string; loading: boolean; refresh: () => void};
@@ -29,36 +29,70 @@ const columns = [
   ['symbol','标的'], ['score','机会分'], ['price','收盘价'], ['change','K 线涨跌'], ['asof','K 线起点'],
 ];
 
-export function Screener({horizon, strategy, open, request, useData, openScorecards}: {
-  horizon: string; strategy: string; open: (row:Payload, backtest?:boolean) => void; request: Request; useData: DataHook; openScorecards:()=>void;
+export function Screener({horizon, strategy, open, request, useData, openScorecards, memory}: {
+  horizon: string; strategy: string; memory:{current:Payload}; open: (row:Payload, backtest?:boolean, navigation?:Payload[]) => void; request: Request; useData: DataHook; openScorecards:()=>void;
 }) {
-  const [group, setGroup] = useState('stock');
-  const [hot, setHot] = useState(false);
-  const [input, setInput] = useState('');
-  const [query, setQuery] = useState('');
-  const [page, setPage] = useState(1);
-  const [sort, setSort] = useState('score');
-  const [focus, setFocus] = useState('all');
-  const [desc, setDesc] = useState(true);
-  const [review, setReview] = useState(false);
+  const saved=memory.current;
+  const [group, setGroup] = useState<string>(saved.group??'stock');
+  const [hot, setHot] = useState<boolean>(saved.hot??false);
+  const [input, setInput] = useState<string>(saved.query??'');
+  const [query, setQuery] = useState<string>(saved.query??'');
+  const [page, setPage] = useState<number>(saved.page??1);
+  const [sort, setSort] = useState<string>(saved.sort??'score');
+  const [focus, setFocus] = useState<string>(saved.focus??'all');
+  const [desc, setDesc] = useState<boolean>(saved.desc??true);
+  const [review, setReview] = useState<boolean>(saved.review??false);
+  const [history, setHistory] = useState<boolean>(saved.history??false);
+  const [locate,setLocate] = useState<string>(saved.anchor??'');
+  const returnTarget = useRef(locate);
+  const table = useRef<HTMLTableElement>(null);
+  useEffect(()=>{
+    Object.assign(memory.current,{group,hot,query,page,sort,focus,desc,review,history});
+  },[memory,group,hot,query,page,sort,focus,desc,review,history]);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const [fetching, setFetching] = useState('');
   useEffect(() => {
+    if(input.trim()===query)return;
     const timer = setTimeout(() => {setQuery(input.trim()); setPage(1);}, 240);
     return () => clearTimeout(timer);
-  }, [input]);
+  }, [input,query]);
   const args = new URLSearchParams({
     group, horizon, strategy, focus, q:query, sort, direction:desc?'desc':'asc',
-    page:String(page), include_review:review?'1':'0', pool:hot?'hot':'all',
+    page:String(page), history:history?'1':'0', locate, include_review:review?'1':'0', pool:hot?'hot':'all',
   });
   const {data,error,loading,refresh} = useData('/screener?'+args, 3500);
+  const scoreChecks = useData('/factors/scores');
+  const [watched, setWatched] = useState('');
+  const active = useRef(true);
+  const requestId = useRef(0);
+  useEffect(()=>{active.current=true;return ()=>{active.current=false;};},[]);
+  useEffect(()=>{
+    if(!returnTarget.current||!data)return;
+    if(locate){setPage(data.page);setLocate('');return;}
+    const button = Array.from(table.current?.querySelectorAll<HTMLButtonElement>('[data-symbol]')??[])
+      .find(element=>element.dataset.symbol===returnTarget.current);
+    if(button){button.focus({preventScroll:true});button.scrollIntoView({block:'center'});}
+    returnTarget.current='';
+    memory.current.anchor='';
+  },[locate,data,memory]);
+  async function inspect(row:Payload, backtest=false) {
+    const id=++requestId.current;
+    try {
+      const snapshot=await request('/screener?'+args+'&navigation=1');
+      if(!active.current||id!==requestId.current)return;
+      memory.current.anchor=row.symbol;
+      open(row,backtest,snapshot.navigation);
+    } catch(err) {
+      if(active.current)setProblem(err instanceof Error?err.message:'无法读取榜单');
+    }
+  }
   const job = data?.job;
   const scanning = job && ['running','stopping'].includes(job.state);
   const items:Payload[] = data?.items ?? [];
   const updateSort = (id:string) => {
     setDesc(id===sort ? !desc : !['symbol','hot_priority'].includes(id));
-    setSort(id); setPage(1);
+    setSort(id); setPage(1); setHistory(false);
   };
   async function scan(scope:'page'|'group'|'hot'|'stop') {
     setBusy(true); setProblem('');
@@ -75,6 +109,15 @@ export function Screener({horizon, strategy, open, request, useData, openScoreca
       setProblem(err instanceof Error?err.message:'无法启动扫描');
     } finally {setBusy(false);}
   }
+
+  async function watch(row:Payload) {
+    setProblem('');
+    try {await request('/workspace',{action:'add',symbol:row.symbol,list:'雷达观察'});setWatched(row.symbol+' 已加入候选队列 · 雷达观察');}
+    catch (err) {setProblem(row.symbol+' · '+(err instanceof Error?err.message:'无法加入候选队列'));}
+  }
+  const levels:[number,number][] = data?.score_levels ?? [];
+  const tied = levels.filter(([,n])=>n>1);
+  const checks:Payload[] = scoreChecks.data?.strategies?.[strategy] ?? [];
 
   async function fetchSymbol(symbol:string) {
     if (fetching || scanning || busy) return;
@@ -94,7 +137,7 @@ export function Screener({horizon, strategy, open, request, useData, openScoreca
     <div className="catalog-toolbar">
       <div className="mini-segments" aria-label="标的分类">{Object.entries(markets).map(([id,label])=>
         <button key={id} className={group===id?'active':''} aria-pressed={group===id} onClick={()=>{
-          setGroup(id);setHot(false);setPage(1);setFocus('all');setSort(id==='crypto'?'cap':'score');setDesc(true);setInput('');setQuery('');setProblem('');
+          setGroup(id);setHistory(false);setHot(false);setPage(1);setFocus('all');setSort(id==='crypto'?'cap':'score');setDesc(true);setInput('');setQuery('');setProblem('');
         }}>{label}</button>)}</div>
       {group==='stock'&&<button className={'button '+(hot?'primary':'ghost')} aria-pressed={hot} onClick={()=>{
         setHot(!hot);setSort(hot?'score':'hot_priority');setDesc(hot);setPage(1);setInput('');setQuery('');setFocus('all');setProblem('');
@@ -125,6 +168,9 @@ export function Screener({horizon, strategy, open, request, useData, openScoreca
       <details><summary>筛选口径</summary><p>条件成立取当前周期的收盘信号。风险观察仅显示收盘价和快均线都低于慢均线的标的，以及手动显示的疑似杠杆或反向 ETF。</p></details>
     </div>
     <div className="coverage-panel">
+      <b>{data?.rank_end ? (group==='crypto'?new Date((data.rank_end-(horizon==='short'?0:1))*1000).toISOString().slice(0,horizon==='short'?16:10)+' UTC':timeET(data.rank_end)+' ET') : '等待收盘'} · {data?.coverage.ready??'—'} / {data?.covered_total??'—'} 只已评分</b>
+      {['change','price'].includes(sort)&&<button className="button ghost" aria-pressed={history} onClick={()=>{setHistory(!history);setPage(1);}}>
+        {history?'返回当期榜单':'查看历史与缺数'} · {history?data?.coverage.ready:data?.historical_count}</button>}
       <div className="coverage-counters"><b>{data?.count?.toLocaleString('en-US')??'—'}</b> 匹配 / <b>{data?.group_total?.toLocaleString('en-US')??'—'}</b> 组内
         {Object.entries(states).map(([id,label])=><span key={id}><i className={'coverage-key '+id}/>{label} <b>{data?.coverage[id]??'—'}</b></span>)}
         {data?.covered_total>0&&(data.coverage.ready<10||data.coverage.ready<data.covered_total*.8)&&<strong className="amber">当前范围部分覆盖</strong>}
@@ -136,7 +182,7 @@ export function Screener({horizon, strategy, open, request, useData, openScoreca
         {data?.directory.error&&<span className="amber"> · {data.directory.fallback?'目录暂不可用，显示内置关注池':'目录刷新失败，使用缓存'}</span>}
       </small>
       {data?.coverage.pending>0&&<p className="coverage-hint">取得行情后会显示收盘价、涨跌和评分。可逐只取行情，或扫描本页。</p>}
-      {data?.coverage.stale>data?.coverage.ready&&<p className="coverage-hint amber">{data.covered_total.toLocaleString('en-US')} 只里只有 {data.coverage.ready.toLocaleString('en-US')} 只是最近收盘的评分；其余 {data.coverage.stale.toLocaleString('en-US')} 只是之前扫描留下的旧数据，灰色显示，不参与排序和「条件成立」。每晚的队列只更新固定池和热门批次；要全部更新，点「扫描全部{markets[group]}」（公开接口限速，美股全组约 1.5 小时）。</p>}
+      {data?.coverage.stale>data?.coverage.ready&&<p className="coverage-hint amber">{data.covered_total.toLocaleString('en-US')} 只里只有 {data.coverage.ready.toLocaleString('en-US')} 只是最近收盘的评分；其中 {data.coverage.stale.toLocaleString('en-US')} 只行情过期。收盘队列先更新固定池和热门股，再分批轮转市场。</p>}
       {job&&<div className="scan-job"><Activity size={15}/><span>{markets[job.group]}{job.scope==='hot'?'热门批次':''} · {job.interval.toUpperCase()} · {jobs[job.state]} · {job.done}/{job.total} · {job.errors} 异常 {job.current&&' · '+job.current}</span>
         {job.total>0&&<progress max={job.total} value={job.done} aria-label="扫描进度"/>}
         {job.archive_error&&<small className="red">归档失败 · {job.archive_error}</small>}
@@ -144,38 +190,49 @@ export function Screener({horizon, strategy, open, request, useData, openScoreca
         {scanning&&<button className="button ghost" disabled={busy||job.state==='stopping'} onClick={()=>scan('stop')}><Square size={13}/>停止</button>}
       </div>}
       {(problem||error)&&<div className="notice error" role="alert">{problem||error}</div>}
+      {watched&&<p className="coverage-hint" role="status">{watched}</p>}
     </div>
+    {sort==='score'&&levels.length>0&&<div className="score-honesty">
+      <TriangleAlert size={15}/>
+      <div><b>机会分只有 {levels.length} 档{tied.length?`，${tied.map(([v,n])=>`${v} 分 ${n} 只`).slice(0,4).join('、')}`:''}。</b>
+        同分时按代码字母排列，排在前面不代表更好。
+        {checks.length?<> 因子实验室检验过中期规则的这个分数：{checks.map(c=>`${c.label} IC ${c.ic_mean==null?'—':(c.ic_mean>0?'+':'')+c.ic_mean.toFixed(4)}、t ${c.t==null?'—':c.t.toFixed(2)}，${scoreChecks.data?.states?.[c.state]??c.state}（门槛 ${c.bar}）`).join('；')}。{horizon!=='medium'&&'当前是'+(horizon==='short'?'短期':'长期')+'规则，没有单独检验。'}</>
+          :<> 这个分数还没在因子实验室检验过，不知道它能不能排序。</>}
+      </div>
+    </div>}
     {group!=='crypto'&&!hot&&<div className="strength-strip">
       <div><TrendingUp size={17}/><b>相对强势 Top 5</b><small>已评分 · 20 个交易日较 SPY · {data?.benchmark_date||'—'}</small></div>
       {data?.leaders?.length>0?<div className="leader-list">{data.leaders.map((row:Payload)=>
-        <button key={row.symbol} className="leader" onClick={()=>open(row)}><b>{row.symbol}</b><span>{relative(row.relative_strength)}</span></button>)}</div>:
+        <button key={row.symbol} className="leader" onClick={()=>inspect(row)}><b>{row.symbol}</b><span>{relative(row.relative_strength)}</span></button>)}</div>:
         <small>扫描日线后，显示同日对齐且跑赢 SPY 的标的。</small>}
     </div>}
     <div className="table-wrap">
-      <table className="scan-table">
+      <table ref={table} className="scan-table">
         <thead><tr>{[columns[0],...(hot?[['hot_priority','优先级'],['hot_move','榜单涨跌'],['hot_dollars','估算成交额'],['hot_rvol','相对量']]:[]),...columns.slice(1),...(group==='crypto'?[['cap','流通市值']]:[['relative_strength','20 日较 SPY']])].map(([id,label])=>
           <th key={id} aria-sort={sort===id?(desc?'descending':'ascending'):'none'}><button className="sort-button" onClick={()=>updateSort(id)}>
             {label}{sort===id&&(desc?<ArrowDown size={13}/>:<ArrowUp size={13}/>)}
           </button></th>
         )}<th>状态与来源</th><th>打开</th></tr></thead>
         <tbody>{items.map(row=><tr key={row.symbol} className={['stale','error'].includes(row.state)?'dim-row':undefined}>
-          <td><button className="symbol-button" onClick={()=>open(row)}>{row.symbol}</button><small title={row.name}>{row.name}</small></td>
+          <td><button className="symbol-button" data-symbol={row.symbol} onClick={()=>inspect(row)}>{row.symbol}</button><small title={row.name}>{row.name}</small></td>
           {hot&&<><td><b>{row.hot_priority}</b><small>{hotBuckets[row.hot_bucket]}</small></td>
             <td className={row.hot_move>0?'green':'red'}>{pct(row.hot_move)}</td><td>{usd(row.hot_dollars)}</td>
             <td>{row.hot_rvol==null?'—':row.hot_rvol.toFixed(1)+'×'}</td></>}
           <td>{row.score==null?'—':<span className="rank-score"><span className="score"><span style={{width:row.score+'%'}}/></span>{row.score}</span>}</td>
-          <td>{(row.price==null||row.state==='stale')&&['pending','error','stale'].includes(row.state)?
+          <td>{['pending','error','stale'].includes(row.state)?
             <button className="quote-fetch" disabled={!!fetching||busy||scanning} aria-label={'取行情 '+row.symbol}
               onClick={()=>fetchSymbol(row.symbol)}>
-              {fetching===row.symbol?<><LoaderCircle className="spin" size={13}/>读取中</>:row.state==='pending'?'取行情':'重试行情'}
+              {row.price!=null&&usd(row.price)+' · '}{fetching===row.symbol?<><LoaderCircle className="spin" size={13}/>读取中</>:row.state==='pending'?'取行情':'重试行情'}
             </button>:usd(row.price)}</td><td>{pct(row.change)}</td><td>{timeET(row.asof)}</td>
           {group==='crypto'?<td>{usd(row.market_cap)}</td>:<td className={(row.relative_strength??0)>0?'green':''}>{relative(row.relative_strength)}</td>}
-          <td title={row.error||row.delay||''}><span className={'row-state '+row.state}>{states[row.state]}</span>
+          <td title={row.error||row.delay||''}><span className={'row-state '+row.state}>{states[row.state]}{sort==='change'&&row.state==='ready'&&!row.comparable?' · 前一根未对齐':''}</span>
             {row.review?<span className="row-state stale"> · 结构需复核</span>:row.watch==='risk'?<span className="row-state stale"> · 弱势</span>:row.watch==='setups'?<span className="row-state ready"> · 条件成立</span>:null}
+            {row.error&&<details><summary>失败原因</summary><small>{row.error}</small></details>}
             {row.fetched_at&&<small>{row.source} · 获取 {timeET(row.fetched_at)} ET</small>}
           </td>
-          <td><div className="row-actions"><button className="icon-button" aria-label={'查看 '+row.symbol} onClick={()=>open(row)}><ArrowUpRight size={16}/></button>
-            <button className="icon-button" aria-label={'回测 '+row.symbol} onClick={()=>open(row,true)}><FlaskConical size={16}/></button></div></td>
+          <td><div className="row-actions"><button className="icon-button" aria-label={'查看 '+row.symbol} onClick={()=>inspect(row)}><ArrowUpRight size={16}/></button>
+            <button className="icon-button" aria-label={'回测 '+row.symbol} onClick={()=>inspect(row,true)}><FlaskConical size={16}/></button>
+            {group!=='crypto'&&<button className="icon-button" aria-label={'加入候选队列 '+row.symbol} title="加入候选队列 · 雷达观察" onClick={()=>watch(row)}><Bookmark size={16}/></button>}</div></td>
         </tr>)}</tbody>
       </table>
       {!items.length&&<div className="empty"><Database size={22}/>{loading?'正在读取公开标的目录…':error?'目录读取失败':hot&&data?.hot?.basis==='unavailable'?'免费榜单暂时没有可对齐的数据':'没有匹配标的'}</div>}
@@ -265,7 +322,7 @@ function ChainChart({points,color}:{points:Point[]; color:string}) {
   const [selection,setSelection]=useState<{series:Point[]; point:Point}|null>(null);
   useEffect(()=>{
     if (!ref.current||!points.length) return;
-    const chart=createChart(ref.current,chartOptions({localization:{priceFormatter:(n:number)=>usd(n)}}));
+    const chart=createChart(ref.current,resultChartOptions({localization:{priceFormatter:(n:number)=>usd(n)}}));
     const series=chart.addSeries(AreaSeries,{lineColor:color,topColor:color+'48',bottomColor:color+'04',lineWidth:2});
     series.setData(points.map(x=>({...x,time:x.time as UTCTimestamp})));
     chart.subscribeCrosshairMove(event=>{

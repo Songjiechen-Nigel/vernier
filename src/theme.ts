@@ -42,6 +42,21 @@ export function chartOptions(overrides: Options = {}): Options {
   return base;
 }
 
+/** Result charts (equity, IC, flows): the wheel scrolls the page instead of zooming, drag still pans,
+ * and fitContent can show a whole decade instead of stopping at the default minimum bar spacing. */
+export function resultChartOptions(overrides: Options = {}): Options {
+  const merged: Options = {
+    handleScroll: {mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false},
+    handleScale: {mouseWheel: false, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true},
+    timeScale: {minBarSpacing: 0.001},
+  };
+  for (const [key, value] of Object.entries(overrides)) {
+    merged[key] = value && typeof value === 'object' && !Array.isArray(value) && merged[key]
+      ? {...merged[key], ...value} : value;
+  }
+  return chartOptions(merged);
+}
+
 /** Time axis and crosshair in New York time; the chart library shows UTC unless told otherwise.
  * Not for crypto daily or weekly candles, which are UTC days. */
 export function easternTime(intraday: boolean): Options {

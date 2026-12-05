@@ -74,13 +74,19 @@ def reward_for(strategy,horizon):
  spec=next((s for s in STRATEGIES if s['id']==strategy),{})
  return None if spec.get('take_profit') is False else HORIZONS[horizon]['reward']
 
+class BarRangeError(ValueError):
+ """A public OHLCV record cannot represent a valid candle."""
+
+
 def validate_bars(bars):
  if len(bars) < 2: raise ValueError('行情样本不足')
  last=-1
  for b in bars:
   if any(not isinstance(b.get(k), (int,float)) or not math.isfinite(b[k]) for k in ['time','open','high','low','close','volume']): raise ValueError('行情包含无效数值')
   if b['time'] <= last: raise ValueError('K 线时间必须唯一且递增')
-  if min(b['open'],b['close'],b['low']) <= 0 or b['volume']<0 or b['high'] < max(b['open'],b['close'],b['low']) or b['low'] > min(b['open'],b['close']): raise ValueError('OHLC 数据不一致')
+  if min(b['open'],b['close'],b['low']) <= 0 or b['volume']<0 or b['high'] < max(b['open'],b['close'],b['low']) or b['low'] > min(b['open'],b['close']):
+   stamp=datetime.datetime.fromtimestamp(b['time'],datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+   raise BarRangeError(f"OHLC 数据不一致 · {stamp} · 开 {b['open']:.8g}、高 {b['high']:.8g}、低 {b['low']:.8g}、收 {b['close']:.8g}、量 {b['volume']:.8g}")
   last=b['time']
 
 def ema(values,period):
@@ -236,7 +242,7 @@ def summarize(trades,curve,benchmark,capital,exposure_pct):
  final=curve[-1]['value'] if curve else capital
  rel=relative_stats(curve,benchmark,capital)
  return {'return_pct':100*(final/capital-1),'max_drawdown_pct':dd*100,'win_rate':100*w if n else None,'trades':n,'profit_factor':sum(wins)/abs(sum(losses)) if losses else None,'expectancy':sum(pnl)/n if n else None,'win_interval':[max(0,mid-rad)*100,min(1,mid+rad)*100] if n else None,'benchmark_return_pct':100*(benchmark[-1]['value']/capital-1) if benchmark else None,'exposure_pct':exposure_pct,
-  **curve_stats(curve,capital),'avg_r':sum(rs)/len(rs) if rs else None,'avg_r_interval':mean_interval(rs),'avg_bars':sum(t['bars'] for t in trades)/n if n else None,'max_consecutive_losses':worst,
+  **curve_stats(curve,capital),'avg_r':sum(rs)/len(rs) if rs else None,'avg_r_interval':mean_interval(rs),'avg_r_without_best':(sum(rs)-max(rs))/(len(rs)-1) if len(rs)>1 else None,'avg_bars':sum(t['bars'] for t in trades)/n if n else None,'max_consecutive_losses':worst,
   'benchmark_max_drawdown_pct':bench['drawdown_pct'],'benchmark_sharpe':bench['sharpe'],'benchmark_cagr_pct':bench['cagr_pct'],**rel,
   **curve_extras(curve,capital,trades),'benchmark_underwater_days':curve_extras(benchmark,capital)['underwater_days'] if benchmark else None}
 
@@ -334,10 +340,14 @@ def health_checks(test,stress,folds,full,extra=(),sample_rule='≥30 笔通过 �
  n=test['trades']
  add('sample','留出期样本量','pass' if n>=30 else 'warn' if n>=10 else 'fail',f'{n} 笔平仓',sample_rule)
  exp=test['expectancy']
- add('expectancy','留出期每笔净期望','fail' if exp is None or exp<=0 else 'pass',
+ span=test.get('avg_r_interval')
+ add('expectancy','留出期每笔净期望','fail' if exp is None or exp<=0 else 'warn' if span and span[0]<=0 else 'pass',
      '无成交' if exp is None else f'{exp:+.2f} USD / 笔'+(f' · {test["avg_r"]:+.2f} R' if test.get('avg_r') is not None else '')
      +(' · 95% 区间 {:+.2f} ~ {:+.2f} R'.format(*test['avg_r_interval']) if test.get('avg_r_interval') else ''),
-     '扣除手续费与滑点后需为正。区间按交易相互独立近似；跨过 0 说明样本还不足以确认优势')
+     '扣除手续费与滑点后需为正。区间按交易相互独立近似；跨过 0 说明样本还不足以确认优势，记为证据不足')
+ rest=test.get('avg_r_without_best')
+ add('one_trade','去掉最赚的一笔','pass' if rest is not None and rest>0 else 'warn','成交不足两笔' if rest is None else f'其余交易平均 {rest:+.2f} R',
+    '去掉留出期最赚的一笔后仍需为正；否则结果只靠一笔交易')
  sr=stress['return_pct'];sr_r=stress.get('avg_r')
  if not stress['trades'] or sr<=0 or sr_r is None or sr_r<=0:state='fail'
  else:state='pass' if sr_r>=STRESS_MIN_R else 'warn'

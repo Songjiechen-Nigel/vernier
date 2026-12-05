@@ -158,6 +158,7 @@ label > small, .hint {font-size: 11.5px; color: var(--dim); line-height: 1.5}
 
 .lamp, .status-dot {display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #39434a; box-shadow: inset 0 0 0 1px #0009; flex: none}
 .lamp.on, .status-dot {background: var(--up); box-shadow: 0 0 7px var(--up); animation: lamp 2.4s ease-in-out infinite}
+.status-dot.bad {background: var(--amber); box-shadow: 0 0 7px var(--amber)}
 .lamp.warn {background: var(--amber); box-shadow: 0 0 7px var(--amber)}
 .lamp.err {background: var(--down); box-shadow: 0 0 7px var(--down)}
 @keyframes lamp {50% {opacity: .5}}
@@ -1046,4 +1047,118 @@ th[aria-sort=descending] .sort-button, th[aria-sort=ascending] .sort-button {col
   .guide-steps button {padding: 8px 10px; min-height: 0}
   .guide-index {font-size: 18px}
   .guide-steps b {font-size: 15px}
+}
+
+/* Factor lab */
+.fl-ledger {display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 0 4px; color: var(--muted); font-size: 13px}
+.fl-ledger b {color: var(--text); font: 500 14px var(--font-mono)}
+.fl-table tbody tr.clickable {cursor: pointer}
+.fl-table tr.selected-row, .fl-lab tr.selected-row {background: #f0a43a12; box-shadow: inset 2px 0 0 var(--amber)}
+.fl-table td small {max-width: 360px; overflow: hidden; text-overflow: ellipsis}
+.verdict-pills {display: inline-flex; flex-wrap: wrap; gap: 4px}
+.fl-expr {display: block; padding: 9px 12px; border: 1px solid var(--line-2); background: var(--well); color: var(--amber-2); font: 13px/1.5 var(--font-mono); white-space: pre-wrap; word-break: break-word}
+.fl-cards {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 14px 16px 4px}
+.fl-cards > div {display: grid; gap: 4px; align-content: start; padding: 10px 12px; border: 1px solid var(--line-2); background: var(--well)}
+.fl-cards span {color: var(--muted); font: 600 12px var(--font-display); letter-spacing: .1em}
+.fl-cards b {font: 500 21px/1.2 var(--font-mono); font-variant-numeric: tabular-nums}
+.fl-cards small {color: var(--dim); font-size: 11.5px; line-height: 1.45}
+.fl-grid {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 14px 16px}
+.fl-grid > div {min-width: 0}
+.fl-grid h3, .fl-latest h3 {margin: 0 0 8px; font: 600 14px var(--font-display); letter-spacing: .06em}
+.fl-grid h3 small {display: block; margin-top: 2px; color: var(--muted); font: 400 11.5px var(--font-sans, inherit); letter-spacing: 0}
+.fl-grid h3 small .legend-dot {margin: 0 3px 0 8px}
+.fl-chart {height: 240px; min-width: 0; border: 1px solid var(--line)}
+.fl-bars {display: grid; gap: 5px}
+.fl-bars > div {display: grid; grid-template-columns: minmax(90px, 1.1fr) minmax(0, 2fr) 92px; align-items: center; gap: 10px; font-size: 12.5px}
+.fl-bars span {color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
+.fl-bars i {position: relative; height: 12px; background: var(--well); border: 1px solid var(--line)}
+.fl-bars i::after {content: ''; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--line-3, #3a4449)}
+.fl-bars em {position: absolute; top: 1px; bottom: 1px}
+.fl-bars em.pos {left: 50%; background: var(--up)}
+.fl-bars em.neg {right: 50%; background: var(--down)}
+.fl-bars b {font: 500 12.5px var(--font-mono); text-align: right}
+.fl-form textarea {width: 100%; font: 14px var(--font-mono); resize: vertical}
+.fl-form-row {display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 10px}
+.fl-form-row label {flex: 1 1 160px}
+.fl-help {margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line-2); background: var(--well)}
+.fl-help summary {cursor: pointer; color: var(--amber-2)}
+.fl-help ul {margin: 6px 0 10px; padding-left: 18px; color: var(--text-2); font-size: 13px; line-height: 1.7}
+.fl-help code {color: var(--amber-2); font: 12.5px var(--font-mono)}
+.fl-examples {display: flex; flex-wrap: wrap; gap: 6px}
+.fl-examples .button {font: 12px var(--font-mono); text-transform: none; letter-spacing: 0}
+.fl-latest {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 14px 16px}
+.fl-latest ol {margin: 0; padding-left: 22px; columns: 2; column-gap: 18px; font: 12.5px var(--font-mono)}
+.fl-latest li {break-inside: avoid; padding: 2px 0}
+.fl-latest li .text-button {margin: 0 8px 0 0; font: 600 12.5px var(--font-mono)}
+.fl-latest li small {margin-left: 6px; color: var(--muted)}
+@media (max-width: 700px) {
+  .fl-cards {grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px 12px 4px}
+  .fl-grid, .fl-latest {grid-template-columns: 1fr; padding: 12px}
+  .fl-latest ol {columns: 1}
+  .fl-table td small {max-width: 140px}
+  .fl-table td:first-child b {display: block; max-width: 140px; overflow: hidden; text-overflow: ellipsis}
+  .fl-bars > div {grid-template-columns: minmax(70px, 1fr) minmax(0, 1.4fr) 78px}
+}
+
+/* ── Interaction audit: records, stale results, portfolio form, honest ranking labels ── */
+.link-button {display: inline-flex; align-items: center; gap: 3px; margin: 0 0 0 4px; padding: 0; border: 0; background: transparent; color: var(--amber); font: inherit; cursor: pointer}
+.link-button:hover {color: var(--amber-2); text-decoration: underline}
+.stale-banner {margin: 0 0 14px}
+.record-table td {vertical-align: top}
+.record-table th, .record-table td {padding-left: 8px; padding-right: 8px}
+.pf-summary th, .pf-summary td {padding-left: 10px; padding-right: 10px}
+.record-table td small {max-width: 190px; overflow: hidden; text-overflow: ellipsis}
+.pf-summary td small {max-width: 150px; white-space: normal; line-height: 1.4}
+.record-table tbody tr.clickable {cursor: pointer}
+.record-table tbody tr.clickable:hover {background: #ffffff05}
+.record-table tr.selected-row {background: #f0a43a12; box-shadow: inset 2px 0 0 var(--amber)}
+.record-table .icon-button {margin: -4px 0}
+tr.dim-row td {opacity: .6}
+tr.dim-row td:first-child {opacity: .85}
+.benchmark-row td {border-top: 1px dashed var(--line-3); color: var(--text-2)}
+.page-tabs {margin: 0 0 2px}
+.page-tabs button {padding: 8px 14px}
+
+.pf-lead {margin-top: 0}
+.pf-head {display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0 8px}
+.pf-head b {font: 500 12px var(--font-mono); letter-spacing: .08em; color: var(--text-2); white-space: nowrap}
+.pf-head select {max-width: 60%}
+.pf-rows {display: grid; gap: 4px; max-height: 330px; overflow-y: auto; padding-right: 2px}
+.pf-rows > div {display: grid; grid-template-columns: 76px minmax(0, 1fr) 30px; align-items: center; gap: 8px; padding: 3px 4px 3px 8px; border: 1px solid var(--line); background: var(--well)}
+.pf-rows b {font: 600 13px var(--font-mono); overflow: hidden; text-overflow: ellipsis}
+.pf-rows input {width: 100%; padding: 5px 8px; font-size: 13px}
+.pf-add {display: grid; grid-template-columns: minmax(0, 1fr) 82px auto; gap: 6px; margin-top: 10px}
+.pf-add input {min-width: 0}
+.pf-range {display: flex; align-items: center; gap: 10px; margin: 10px 0 4px}
+.pf-range > span {flex: none; color: var(--muted); font-size: 13px}
+.pf-advanced {margin: 10px 0; padding: 8px 12px; border: 1px solid var(--line-2); background: var(--well)}
+.pf-advanced summary {cursor: pointer; color: var(--text-2); font-size: 13px}
+.pf-advanced label small {display: block; margin-top: 3px; color: var(--muted); font-size: 11.5px; line-height: 1.5}
+.pf-findings {margin: 12px 0 4px; padding-left: 18px; color: var(--text-2); font-size: 13.5px; line-height: 1.75}
+.pf-findings li::marker {color: var(--amber)}
+
+.range-line {display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 6px; color: var(--muted); font: 12.5px var(--font-mono)}
+.range-line.amber {color: var(--amber-2)}
+.notice.small-sample {border-color: #6a2c2b; background: #ef53500c; color: #f4aaa8}
+.metrics-row.faded .mini-metric b, .metrics-row.faded .mini-metric small {opacity: .45}
+.verdict-count {display: inline-block; margin-right: 8px; font: 600 12px var(--font-mono)}
+.verdict-count.pass {color: var(--up)}
+.verdict-count.warn {color: var(--amber)}
+.verdict-count.fail {color: var(--down)}
+.verdict-reason {display: block; margin-top: 3px; color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px}
+.fl-detail {scroll-margin-top: 16px}
+
+.score-filters {display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px}
+.score-filters small {color: var(--muted); font: 12px var(--font-mono)}
+.score-honesty {display: flex; align-items: flex-start; gap: 10px; margin: 0 16px 12px; padding: 10px 14px; border: 1px solid #5a4320; background: #f0a43a0a; color: #e6c896; font-size: 13px; line-height: 1.7}
+.score-honesty svg {flex: none; margin-top: 4px; color: var(--amber)}
+.score-honesty b {color: var(--amber-2); font-weight: 600}
+
+@media (max-width: 700px) {
+  .pf-head {flex-wrap: wrap}
+  .pf-head select {max-width: 100%; width: 100%}
+  .pf-add {grid-template-columns: minmax(0, 1fr) 76px}
+  .pf-add .button {grid-column: 1 / -1}
+  .score-honesty {margin: 0 12px 12px}
+  .record-table td small {max-width: 160px}
 }

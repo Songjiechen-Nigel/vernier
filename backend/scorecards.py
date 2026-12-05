@@ -5,12 +5,14 @@ import math
 import threading
 import time
 from contextlib import closing
+from statistics import mean
 
 import market
 from market_context import NY, session
 from strategy import VERSION
 
 WINDOWS = (5, 10, 20)
+NET_COST_FACTOR = (1-.0005)*(1-.001) / ((1+.0005)*(1+.001))
 MIN_COUNT = 10
 MIN_COVERAGE = .8
 _eval_lock = threading.Lock()
@@ -65,7 +67,9 @@ def save_scan(job, rows, reference, reference_error, directory):
         coverage[state] += 1
         timing = {key:row.get(key) for key in ('asof','bar_end','fetched_at','source')}
         entries.append(dict(symbol=symbol, state=state, gaps=gaps, **timing,
-                            score=p['score'] if state=='ready' else None, error=row.get('error')))
+                            score=p['score'] if state=='ready' else None, error=row.get('error'),
+                            eligible=p.get('eligible') if state=='ready' else None,
+                            macd_bottom=row.get('macd_bottom') if state=='ready' else None))
     total = len(entries)
     ready = coverage['ready']
     blockers = []
@@ -170,6 +174,58 @@ def metrics(scored, outcome):
     result.update(status='已评估',top=top,bottom=bottom,spread=top-bottom,excess=top-outcome['benchmark'],
                   top_n=len(upper),bottom_n=len(lower))
     return result
+
+def cohort_comparison(group, strategy):
+    """First frozen fixed-pool snapshot per signal date. Pair cohorts within the same entry day."""
+    if group not in ('stock', 'etf'):
+        raise ValueError('仅比较固定股票和 ETF 池')
+    samples = {(n,kind):{} for n in WINDOWS for kind in ('score','ordinary','triple')}
+    with closing(market.db()) as db:
+        rows = db.execute("SELECT id,payload FROM scorecards WHERE json_extract(payload,'$.scope')='fixed' "
+                          "AND json_extract(payload,'$.group')=? AND json_extract(payload,'$.strategy')=? "
+                          "ORDER BY created,id", (group,strategy))
+        seen = set()
+        for ident, raw in rows:
+            card = json.loads(raw)
+            if card['blockers'] or card['date'] in seen:
+                continue
+            seen.add(card['date'])
+            ranked = [r for r in card['entries'] if r['state']=='ready']
+            if len(ranked)<MIN_COUNT:
+                continue
+            scores = sorted(r['score'] for r in ranked)
+            q = max(1,len(scores)//4)
+            low, high = scores[q-1], scores[-q]
+            cohorts = {}
+            if low<high:
+                cohorts['score'] = ([r for r in ranked if r['score']>=high], [r for r in ranked if r['score']<=low])
+            signals = [r for r in ranked if r.get('eligible') and r.get('macd_bottom') is not None]
+            controls = [r for r in signals if not any(r['macd_bottom'].values())]
+            for key, count in (('ordinary','2'),('triple','3')):
+                tagged = [r for r in signals if r['macd_bottom'][count] and (count=='3' or not r['macd_bottom']['3'])]
+                cohorts[key] = tagged, controls
+            for n, payload in db.execute('SELECT horizon,payload FROM scorecard_outcomes WHERE id=?',(ident,)):
+                out = json.loads(payload)
+                # A snapshot collected late can share an execution date with a later signal date.
+                for kind, pair in cohorts.items():
+                    by_day = samples[n,kind]
+                    if not all(pair) or out['entry'] in by_day:
+                        continue
+                    legs = []
+                    for cohort in pair:
+                        net = [100*((1+out['returns'][r['symbol']]/100)*NET_COST_FACTOR-1)
+                               for r in cohort if r['symbol'] in out['returns']]
+                        if len(net)<MIN_COVERAGE*len(cohort):
+                            break
+                        legs.append((mean(net), len(net)))
+                    if len(legs)==2:
+                        by_day[out['entry']] = legs
+    return [dict(horizon=n, kind=kind, dates=len(days),
+                 n=sum(v[0][1] for v in days.values()), control_n=sum(v[1][1] for v in days.values()),
+                 net=mean(v[0][0] for v in days.values()) if days else None,
+                 control=mean(v[1][0] for v in days.values()) if days else None)
+            for (n,kind),days in samples.items()]
+
 
 def detail(ident):
     card=get_card(ident)

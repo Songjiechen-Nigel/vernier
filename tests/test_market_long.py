@@ -22,6 +22,21 @@ class LongHistoryTests(unittest.TestCase):
  def seed(self,key,value,age):
   with market.db() as c:c.execute('INSERT OR REPLACE INTO cache VALUES(?,?,?)',(key,time.time()-age,json.dumps(value)))
 
+ def test_invalid_vendor_range_reports_conflicting_prices_and_preserves_cached_bars(self):
+  key='bars:DIA:1d'
+  good=bars(1796049000,2)
+  old={'bars':good}
+  self.seed(key,old,age=6000)
+  bad=[good[0],dict(good[1],time=1796221800,open=510.05,high=514.18,low=510.08,close=512.61)]
+  def fetch():
+   market.validate_bars(bad)
+   return {'bars':bad}
+  got,_,err=market.cached(key,600,fetch)
+  self.assertEqual(got,old)
+  self.assertIn('2026-12-02',err)
+  self.assertIn('开 510.05',err)
+  self.assertIn('低 510.08',err)
+
  def test_yahoo_requests_long_ranges_only_when_asked(self):
   urls=[]
   def fake(url):

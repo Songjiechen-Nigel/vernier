@@ -16,6 +16,7 @@ import uuid
 from contextlib import closing
 
 import market
+import records
 from control_pool import ETFS, STOCKS
 from strategy import (BACKTEST_VERSION, COST_STEPS, HORIZONS, STRATEGIES, VERSION, backtest, cost_settings, cost_sweep,
                       health_checks, sample_status, signals, summarize, validate_bars)
@@ -269,9 +270,18 @@ def run(ident, label, symbols, horizon, params, kind):
         with LOCK:
             JOB['current'] = '计算三套规则'
         failed = {s: m for s, m in issues.items() if s not in histories}
+        # The same basket on the same data gives the same result: open the saved record instead of storing a copy.
+        sig = records.signature(kind='basket', basket=kind, symbols=sorted(histories), failed=sorted(failed),
+                                horizon=horizon, params=params, version=VERSION, engine=BACKTEST_VERSION,
+                                snapshot=hashlib.sha256(json.dumps(histories, sort_keys=True).encode()).hexdigest())
+        found = records.existing('runs', sig)
+        if found:
+            with LOCK:
+                JOB.update(state='complete', current=None, result_id=found, reused=True)
+            return
         result = evaluate(histories, horizon, params, failed)
         snapshot = json.dumps({s: histories[s] for s in result['symbols']}, sort_keys=True, allow_nan=False).encode()
-        result.update(id=ident, kind='basket', basket=kind, symbol=label, horizon=horizon, params=params,
+        result.update(id=ident, kind='basket', basket=kind, symbol=label, horizon=horizon, params=params, signature=sig,
                       created=time.time(), version=VERSION, engine=BACKTEST_VERSION,
                       snapshot_hash=hashlib.sha256(snapshot).hexdigest(), issues=issues,
                       source=dict(source=' · '.join(sorted(sources)) + f' · {len(result["symbols"])} 个标的', stale=bool(issues)))

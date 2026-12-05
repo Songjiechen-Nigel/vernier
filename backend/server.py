@@ -15,6 +15,7 @@ from urllib.parse import urlparse,parse_qs
 from pathlib import Path
 import market
 import alerts
+import factors
 import basket
 import screening
 import selection
@@ -22,10 +23,12 @@ import workspace
 import us_flow
 import crypto_flow
 import footprint
+import health
 import scorecards
 import orders
 import paper
 import portfolio
+import records
 import replay
 import swing_research
 import research_jobs
@@ -35,7 +38,7 @@ import timeframes
 import range_band
 import regime
 from lan_access import USERNAME, WifiAccess, load_key, wifi_network
-from strategy import HORIZONS,STRATEGIES,VERSION,features,compare
+from strategy import BACKTEST_VERSION,HORIZONS,STRATEGIES,VERSION,features,compare
 from us_sessions import NY
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -80,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
   except Exception as e:print(type(e).__name__,str(e));self.send({'error':'服务暂不可用，请查看本地日志'},500)
  def get(self):
   u=urlparse(self.path);q={k:v[0] for k,v in parse_qs(u.query).items()};path=u.path
-  if path=='/api/health':return self.send({'ok':True,'version':VERSION,'read_only':True,'time':time.time(),'lan_url':getattr(self.server,'lan_url',None)})
+  if path=='/api/health':return self.send({'ok':True,'version':VERSION,'read_only':True,'time':time.time(),'lan_url':getattr(self.server,'lan_url',None),'problems':health.problems()})
   if path=='/api/config':return self.send({'universe':market.UNIVERSE,'horizons':HORIZONS,'strategies':STRATEGIES})
   if path=='/api/screen':return self.send(market.screen(q.get('horizon','medium'),q.get('strategy','trend')))
   if path=='/api/market-context':return self.send(market_context.context())
@@ -88,7 +91,8 @@ class Handler(BaseHTTPRequestHandler):
    return self.send(screening.listing(
     q.get('group','stock'),q.get('horizon','medium'),q.get('strategy','trend'),
     search=q.get('q','')[:120],sort=q.get('sort','score'),desc=q.get('direction','desc')=='desc',
-    page=int(q.get('page','1')),include_review=q.get('include_review')=='1',focus=q.get('focus','all'),hot=q.get('pool')=='hot'))
+    page=int(q.get('page','1')),include_review=q.get('include_review')=='1',focus=q.get('focus','all'),hot=q.get('pool')=='hot',
+    history=q.get('history')=='1',navigation=q.get('navigation')=='1',locate=q.get('locate','')))
   if path=='/api/scorecards':return self.send(scorecards.list_cards())
   if path=='/api/selection':return self.send(selection.status())
   if path=='/api/workspace':return self.send(workspace.status())
@@ -105,12 +109,18 @@ class Handler(BaseHTTPRequestHandler):
    lo,hi=int(q.get('from','0')),int(q.get('to',str(2**40)))
    return self.send(footprint.build(symbol,tf,[b for b in bars if lo<=b['time']<=hi],item['asset']=='crypto',
                                     rows=int(q.get('rows','16')),step=q.get('step') or None,forming=view.get('forming')))
+  if path=='/api/scorecards/cohorts':return self.send(scorecards.cohort_comparison(q.get('group','stock'),q.get('strategy','trend')))
   if path.startswith('/api/scorecards/'):return self.send(scorecards.detail(path.rsplit('/',1)[-1]))
   if path=='/api/research/daily':return self.send(research_jobs.status())
   if path=='/api/research/replay':return self.send(replay.get_report(q.get('id')))
-  if path=='/api/portfolio':return self.send(portfolio.list_runs())
+  if path=='/api/portfolio':return self.send(records.portfolio_runs())
+  if path=='/api/portfolio/suggest':return self.send(portfolio.suggest(q.get('symbols','')))
+  if path=='/api/portfolio/presets':return self.send(portfolio.presets())
   if path=='/api/paper':return self.send(paper.list_accounts())
   if path=='/api/alerts':return self.send(alerts.listing())
+  if path=='/api/factors':return self.send(factors.overview(q.get('universe','us')))
+  if path=='/api/factors/scores':return self.send(factors.score_checks())
+  if path.startswith('/api/factors/trial/'):return self.send(factors.trial_view(path.split('/')[4]))
   if path.startswith('/api/paper/') and path.endswith('/orders'):return self.send(orders.paper_preview(paper.load(path.split('/')[3])))
   if path.startswith('/api/paper/'):return self.send(paper.public(paper.load(path.rsplit('/',1)[-1])))
   if path.startswith('/api/portfolio/'):return self.send(portfolio.get_run(path.rsplit('/',1)[-1]))
@@ -145,10 +155,7 @@ class Handler(BaseHTTPRequestHandler):
   if path=='/api/basket':
    return self.send({'presets':[{'id':x['id'],'label':x['label'],'count':len(x['symbols']) if x['symbols'] else None} for x in basket.presets()],
                      'job':basket.status(),'limits':{'min':basket.MIN_SYMBOLS,'max':basket.MAX_SYMBOLS}})
-  if path=='/api/runs':
-   # Read only the listed fields; basket payloads carry pooled trades and can be large.
-   with market.db() as c:rows=c.execute("SELECT id,created,json_extract(payload,'$.symbol'),json_extract(payload,'$.horizon'),json_extract(payload,'$.params'),json_extract(payload,'$.kind') FROM runs ORDER BY created DESC LIMIT 50").fetchall()
-   return self.send([{'id':r[0],'created':r[1],'symbol':r[2],'horizon':r[3],'params':json.loads(r[4] or '{}'),'kind':r[5] or 'single'} for r in rows])
+  if path=='/api/runs':return self.send(records.strategy_runs())
   if path.startswith('/api/runs/'):
    ident=path.split('/')[3]
    with market.db() as c:row=c.execute('SELECT payload FROM runs WHERE id=?',(ident,)).fetchone()
@@ -204,8 +211,13 @@ class Handler(BaseHTTPRequestHandler):
   if path=='/api/research/swing':
    return self.send(swing_research.run(b['id']))
   if path=='/api/portfolio':return self.send(portfolio.run(b))
+  if path.startswith('/api/portfolio/') and path.endswith('/delete'):return self.send(records.delete('portfolio_runs',path.split('/')[3]))
+  if path.startswith('/api/runs/') and path.endswith('/delete'):return self.send(records.delete('runs',path.split('/')[3]))
   if path=='/api/paper':return self.send(paper.create(b))
   if path=='/api/alerts':return self.send(alerts.create(b))
+  if path=='/api/factors/evaluate':return self.send(factors.launch_evaluate(b))
+  if path=='/api/factors/library':return self.send(factors.launch_library(b))
+  if path.startswith('/api/factors/trial/') and path.endswith('/holdout'):return self.send(factors.open_holdout(path.split('/')[4]))
   if path=='/api/alerts/import':return self.send(alerts.import_local(b.get('items')))
   if path.startswith('/api/alerts/') and path.endswith('/delete'):return self.send(alerts.delete(path.split('/')[3]))
   if path=='/api/paper/comparisons':return self.send(paper.start_comparisons())
@@ -225,8 +237,16 @@ class Handler(BaseHTTPRequestHandler):
    first=bisect.bisect_left(times,dt.datetime.combine(start,dt.time(),zone).timestamp()) if start else 0
    last=bisect.bisect_right(times,dt.datetime.combine(end,dt.time(23,59,59),zone).timestamp()) if end else len(times)
    bars=h['bars'][:last]  # earlier history warms the rules but does not enter the measured window
+   dates=dict(start=b.get('start') or '',end=b.get('end') or '')
+   # The same inputs on the same data give the same result: open the saved record instead of storing a copy.
+   sig=records.signature(kind='single',symbol=symbol,horizon=horizon,params=params,dates=dates,version=VERSION,engine=BACKTEST_VERSION,
+                         snapshot=hashlib.sha256(json.dumps(bars,sort_keys=True).encode()).hexdigest())
+   found=records.existing('runs',sig)
+   if found:
+    with market.db() as c:row=c.execute('SELECT payload FROM runs WHERE id=?',(found,)).fetchone()
+    data=json.loads(row[0]);data.pop('snapshot',None);data['reused']=True;return self.send(data)
    result=compare(bars,horizon,start_index=first,**params);ident=uuid.uuid4().hex[:12]
-   result.update(id=ident,symbol=symbol,horizon=horizon,params=params,requested_dates=dict(start=b.get('start') or '',end=b.get('end') or ''),created=time.time(),source={k:v for k,v in h.items() if k!='bars'},snapshot=bars)
+   result.update(id=ident,symbol=symbol,horizon=horizon,params=params,requested_dates=dates,created=time.time(),source={k:v for k,v in h.items() if k!='bars'},signature=sig,snapshot=bars)
    with market.db() as c:c.execute('INSERT INTO runs VALUES(?,?,?)',(ident,time.time(),json.dumps(result,allow_nan=False)))
    result.pop('snapshot');return self.send(result)
   if path=='/api/documents':
@@ -285,8 +305,10 @@ def main():
     threading.Thread(target=lan.serve_forever,daemon=True).start()
     print(f'Wi-Fi 访问 {access.url} · 用户名 {USERNAME} · 口令文件 {path}',flush=True)
    print(f'本机访问 http://127.0.0.1:{PORT}',flush=True)
+   threading.Thread(target=research_jobs.run_paper,args=(research_stop,),daemon=True).start()
    threading.Thread(target=research_jobs.run,args=(research_stop,),daemon=True).start()
    threading.Thread(target=alerts.run,args=(research_stop,),daemon=True,name='vernier-price-alerts').start()
+   threading.Thread(target=health.run,args=(research_stop,),daemon=True,name='vernier-health').start()
    footprint.RECORDER.start()  # Coinbase public trades for exact crypto footprints
    local.serve_forever()
  except KeyboardInterrupt:

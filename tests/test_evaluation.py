@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 import sys
 import tempfile
 import unittest
@@ -36,6 +37,24 @@ class ScorecardTests(unittest.TestCase):
         self.assertAlmostEqual(result['spread'],4)
         self.assertIsNone(scorecards.metrics(scored,dict(info,returns={'1':1}))['rank_ic'])
         self.assertIsNone(scorecards.rank_ic([1,1,1],[1,2,3]))
+
+    def test_fixed_cohorts_share_entry_dates_and_exclude_unlabelled_and_duplicate_cards(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(market,'DB',Path(tmp)/'test.sqlite'):
+            market.init()
+            rows=[dict(symbol=str(i),score=i,state='ready',eligible=i<4,
+                       macd_bottom=None if i==3 else {'2':i in (1,2),'3':i==2}) for i in range(12)]
+            card=dict(scope='fixed',group='stock',strategy='trend',date='2026-12-01',blockers=[],entries=rows)
+            outcome=dict(entry='2026-12-02',returns={str(i):i for i in range(12)})
+            with market.db() as db:
+                for i in (1,2):
+                    db.execute('INSERT INTO scorecards VALUES(?,?,?)',(str(i),i,json.dumps(card)))
+                    db.execute('INSERT INTO scorecard_outcomes VALUES(?,?,?)',(str(i),5,json.dumps(outcome)))
+            results={r['kind']:r for r in scorecards.cohort_comparison('stock','trend') if r['horizon']==5}
+            self.assertEqual(results['score']['dates'],1)
+            self.assertEqual(results['score']['n'],3)
+            self.assertEqual(results['ordinary']['control_n'],1)
+            self.assertAlmostEqual(results['ordinary']['net'],100*(1.01*scorecards.NET_COST_FACTOR-1))
+            self.assertAlmostEqual(results['triple']['net'],100*(1.02*scorecards.NET_COST_FACTOR-1))
 
     def test_scan_records_missing_middle_session_and_blocks_partial_coverage(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(market,'DB',Path(tmp)/'test.sqlite'):

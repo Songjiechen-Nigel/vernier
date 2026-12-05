@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 import zlib
 from pathlib import Path
-from strategy import validate_bars, HORIZONS
+from strategy import BarRangeError, validate_bars, HORIZONS
 from universe import find
 from us_sessions import HOLIDAYS, NY, bounds
 
@@ -180,6 +180,7 @@ def cached(key,ttl,fetch,not_before=None):
    return value,at,None
   except Exception as e:
    label=f'HTTP {e.code}' if hasattr(e,'code') else type(e).__name__
+   if isinstance(e,BarRangeError):label=str(e)
    if row:return unpack(row[1]),row[0],label+' · 更新失败，保留缓存'
    raise ValueError('公开数据暂不可用：'+label) from e
 

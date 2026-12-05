@@ -57,6 +57,34 @@ class DashboardDataTests(unittest.TestCase):
         self.assertEqual([x['score'] for x in ascending['items']], [0, 80, None, None])
         self.assertEqual(descending['coverage'], dict(ready=2,stale=1,pending=1,error=0,insufficient=0))
 
+    def test_price_change_filters_stale_both_directions_and_restores_page(self):
+        now = dt.datetime(2026,12,2,17,tzinfo=dt.timezone.utc).timestamp()
+        end = screening.completed_bar_end('1d',False,now)
+        previous = screening.completed_bar_end('1d',False,end-1)
+        rows = {}
+        for symbol,change,bar_end,prev in [('A',-3,end,previous),('B',4,end,previous),
+                                            ('OLD',100,previous,previous-86400),('GAP',-99,end,previous-86400)]:
+            rows[symbol] = dict(price=100,change=change,bar_end=bar_end,previous_end=prev,fetched_at=now,
+                                plans={'medium':{'chan':dict(score=1,eligible=False,entry=2,fast=2,slow=2)}})
+        catalog=dict(items=[dict(symbol=s,name=s,asset='stock') for s in rows])
+        with patch.object(screening,'directory',return_value=catalog), patch.object(screening,'result_cache',return_value=rows), patch.object(market.time,'time',return_value=now):
+            def read(**kwargs):
+                return screening.listing('stock','medium','chan',sort='change',**kwargs)
+            self.assertEqual([r['symbol'] for r in read()['items']],['B','A'])
+            self.assertEqual([r['symbol'] for r in read(desc=False)['items']],['A','B'])
+            self.assertEqual({r['symbol'] for r in read(history=True)['items']},{'GAP','OLD'})
+            restored=read(size=1,locate='A',navigation=True)
+            self.assertEqual(restored['page'],2)
+            self.assertEqual([r['symbol'] for r in restored['navigation']],['B','A'])
+
+    def test_completed_bar_on_half_day_and_crypto_weekend(self):
+        at=lambda d,h,m: dt.datetime.fromisoformat(d).replace(hour=h,minute=m,tzinfo=market.NY).timestamp()
+        self.assertEqual(screening.completed_bar_end('1h',False,at('2026-11-27',13,0)),at('2026-11-27',13,0))
+        self.assertEqual(screening.completed_bar_end('1h',False,at('2026-11-27',12,59)),at('2026-11-27',12,30))
+        self.assertEqual(screening.completed_bar_end('1d',False,at('2026-11-30',10,0)),at('2026-11-27',13,0))
+        utc=dt.datetime(2026,11,29,12,tzinfo=dt.timezone.utc)
+        self.assertEqual(screening.completed_bar_end('1d',True,utc.timestamp()),utc.replace(hour=0).timestamp())
+
     def test_relative_strength_uses_identical_session_endpoints(self):
         all_dates = [(dt.date(2026,1,1) + dt.timedelta(days=x)).isoformat() for x in range(26)]
         benchmark = dict(zip(all_dates, [100]*25+[103]))

@@ -1,11 +1,12 @@
 import React, {useState,useEffect,useRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {createChart,CandlestickSeries,BarSeries,LineSeries,HistogramSeries,AreaSeries,createSeriesMarkers,type UTCTimestamp} from 'lightweight-charts';
-import {Activity,BarChart3,Bell,Bookmark,BookOpen,Check,ChevronRight,ClipboardCheck,ClipboardList,Clock,Database,Download,ExternalLink,FileText,FlaskConical,Gauge,Layers,LoaderCircle,Play,Radar,Radio,RefreshCw,Search,ShieldCheck,SlidersHorizontal,Target,TrendingUp,TriangleAlert,Upload,Wallet,Waves,X,CircleHelp,Zap} from 'lucide-react';
+import {Activity,ArrowRight,BarChart3,Bell,Bookmark,BookOpen,Check,ChevronRight,ClipboardCheck,ClipboardList,Clock,Database,Download,ExternalLink,FileText,FlaskConical,Gauge,Layers,LoaderCircle,Play,Radar,Radio,RefreshCw,Search,ShieldCheck,Sigma,SlidersHorizontal,Target,Trash2,TrendingUp,TriangleAlert,Upload,Wallet,Waves,X,CircleHelp,Zap} from 'lucide-react';
 import {ChainContext, DecisionCard, MarketPulse, ScoreBreakdown, Screener} from './research';
-import {PortfolioLab, Scorecards} from './evaluation';
+import {Scorecards} from './evaluation';
+import {PortfolioLab} from './portfolio';
 import {VernierMark} from './logo';
-import {alpha, chartOptions, easternTime, palette} from './theme';
+import {alpha, chartOptions, easternTime, palette, resultChartOptions} from './theme';
 import {attachFootprint, compact, type FpInfo} from './footprint';
 import {bollinger, density, divergences, gmma, lastTimeAt, macd, rsi, stage, STAGE_NAMES, type Bar} from './indicators';
 import '@fontsource/barlow-condensed/latin-500.css';
@@ -21,8 +22,8 @@ const CandidateQueue=React.lazy(()=>import('./workspace').then(module=>({default
 const SymbolSearch=React.lazy(()=>import('./workspace').then(module=>({default:module.SymbolSearch})));
 const MarketFlow=React.lazy(()=>import('./market-flow').then(module=>({default:module.MarketFlow})));
 const SelectionLab=React.lazy(()=>import('./selection').then(module=>({default:module.SelectionLab})));
-const ReplayLab=React.lazy(()=>import('./replay').then(module=>({default:module.ReplayLab})));
 const PaperLab=React.lazy(()=>import('./paper').then(module=>({default:module.PaperLab})));
+const FactorLab=React.lazy(()=>import('./factors').then(module=>({default:module.FactorLab})));
 import './style.css';
 type Any=Record<string,any>;
 const fmt=(n:any,d=2)=>n==null||!Number.isFinite(Number(n))?'—':Number(n).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
@@ -185,7 +186,7 @@ function EquityChart({result,split,benchmark}:{result:Any,split?:number,benchmar
  const ref=useRef<HTMLDivElement>(null);
  useEffect(()=>{
   if(!ref.current||!result)return;
-  const chart=createChart(ref.current,chartOptions({rightPriceScale:{scaleMargins:{top:.08,bottom:.26}}}));
+  const chart=createChart(ref.current,resultChartOptions({rightPriceScale:{scaleMargins:{top:.08,bottom:.26}}}));
   const equity=chart.addSeries(AreaSeries,{lineColor:palette.amber,topColor:alpha(palette.amber,.22),bottomColor:alpha(palette.amber,0),lineWidth:2});
   equity.setData(result.equity);
   if(benchmark)chart.addSeries(LineSeries,{color:palette.steel,lineWidth:1,lineStyle:2,priceLineVisible:false,lastValueVisible:false}).setData(result.benchmark);
@@ -204,16 +205,18 @@ function EquityChart({result,split,benchmark}:{result:Any,split?:number,benchmar
 const navGroups=[
  {code:'01',label:'观测',en:'OBSERVE',items:[['overview','市场总览',Activity],['screener','机会雷达',Radar],['flow','市场流向',Waves],['onchain','链上环境',Radio]]},
  {code:'02',label:'选股',en:'SELECT',items:[['selection','基本面选股',TrendingUp],['queue','候选队列',Bookmark]]},
- {code:'03',label:'验证',en:'VALIDATE',items:[['backtest','策略实验室',FlaskConical],['portfolio','组合回测',BarChart3],['paper','模拟盘',Wallet],['replay','样本研究',Layers],['scorecards','榜单成绩单',ClipboardList]]},
- {code:'04',label:'工具',en:'UTILITY',items:[['options','期权风险透镜',Gauge],['library','研究资料库',BookOpen],['alerts','价格提醒',Bell]]},
+ {code:'03',label:'回测',en:'BACKTEST',hint:'规则在历史上赚不赚钱',items:[['backtest','策略实验室',FlaskConical],['portfolio','组合回测',BarChart3]]},
+ {code:'04',label:'排序',en:'RANKING',hint:'分数能不能给股票排序',items:[['factors','因子实验室',Sigma],['scorecards','榜单成绩单',ClipboardList]]},
+ {code:'05',label:'前瞻',en:'FORWARD',hint:'开户之后还灵不灵',items:[['paper','模拟盘',Wallet]]},
+ {code:'06',label:'工具',en:'UTILITY',items:[['options','期权风险透镜',Gauge],['library','研究资料库',BookOpen],['alerts','价格提醒',Bell]]},
 ] as const;
 const navItems=navGroups.flatMap(g=>g.items.map(([id,title,Icon],i)=>({id,title,Icon,group:g,code:g.en.slice(0,3)+'-'+String(i+1).padStart(2,'0')})));
-const pageNotes:Record<string,string>={overview:'行情、收盘确认信号与参考仓位',screener:'按市场、周期与策略扫描候选',selection:'财务分位、波段入场与止损',queue:'观察列表与收盘触发快照',flow:'板块广度、同刻量能与 Crypto 逐笔',scorecards:'榜单覆盖与排名的前瞻评估',replay:'固定样本、收盘采集与规则比较',portfolio:'共享资金、成本与低换手对照',paper:'只记开户之后的交易日 · 收盘出信号、次日开盘成交',backtest:'同一历史快照 · 统一成本 · 留出期体检',library:'研究资料与策略规则',onchain:'公开日度数据 · 按网络比较',options:'期权结构与事件观察',alerts:'参考价触发条件'};
+const pageNotes:Record<string,string>={overview:'行情、收盘确认信号与参考仓位',screener:'按市场、周期与策略扫描候选',selection:'财务分位、波段入场与止损',queue:'观察列表与收盘触发快照',flow:'板块广度、同刻量能与 Crypto 逐笔',scorecards:'收盘采集 · 每份排名之后的真实表现',factors:'截面 Rank IC · 尝试记录 · 留出期锁定',portfolio:'一笔钱按排名轮动 · 与买入持有对照 · 固定池回放',paper:'只记开户之后的交易日 · 收盘出信号、次日开盘成交',backtest:'同一历史快照 · 统一成本 · 留出期体检',library:'研究资料与策略规则',onchain:'公开日度数据 · 按网络比较',options:'期权结构与事件观察',alerts:'参考价触发条件'};
 
 const guideSteps=[
- ['screener','扫描','机会雷达','按市场与周期扫描，筛出「条件成立」的标的。'],
- ['overview','研判','市场总览','看收盘确认的信号、参考止损 / 止盈与仓位上限。'],
- ['backtest','验证','策略实验室','同一历史快照并排比较全部规则，看体检单，不只看胜率。'],
+ ['screener','扫描','机会雷达','按市场与周期扫描，筛出「条件成立」的标的；同分不分先后。'],
+ ['backtest','回测','策略实验室','同一历史快照并排比较全部规则，看体检单，不只看胜率。'],
+ ['paper','前瞻','模拟盘','开户之后每天按规则记账，检验历史结果在新数据上是否还成立。'],
  ['alerts','跟踪','价格提醒','保存参考价，触发后人工复核；不会自动下单。'],
 ] as const;
 function Guide({go,close}:{go:(page:string)=>void;close:()=>void}){
@@ -228,7 +231,7 @@ function Guide({go,close}:{go:(page:string)=>void;close:()=>void}){
     <span className="guide-go">前往 <ChevronRight size={14}/></span>
    </button>
   </li>)}</ol>
-  <div className="panel-foot">信号只读已完成 K 线 · 回测在下一根开盘成交并计入成本 · 不连接券商、不自动交易。点右上角 <CircleHelp size={12}/> 可再次打开本指引。</div>
+  <div className="panel-foot">信号只读已完成 K 线 · 回测在下一根开盘成交并计入成本 · 不连接券商、不自动交易。想知道某个分数能不能排序，用因子实验室。点右上角 <CircleHelp size={12}/> 可再次打开本指引。</div>
  </section>;
 }
 
@@ -240,11 +243,20 @@ function TickerTape({items,onPick}:{items:Any[];onPick:(row:Any)=>void}){
  return <div className="tape" aria-label="关注池行情带"><span className="tape-label">TAPE</span><div className="tape-window"><div className="tape-track" style={{animationDuration:Math.max(30,items.length*5)+'s'}}>{row(false)}{row(true)}</div></div></div>;
 }
 
-const route=()=>{const [path,query='']=location.hash.replace(/^#\/?/,'').split('?');return {page:navItems.some(x=>x.id===path)?path:'overview',params:new URLSearchParams(query)};};
+const route=()=>{const [raw,query='']=location.hash.replace(/^#\/?/,'').split('?');const params=new URLSearchParams(query);
+ // 样本研究 was split up: its replay is a tab of 组合回测 and its nightly collection heads 榜单成绩单.
+ const path=raw==='replay'?'portfolio':raw;if(raw==='replay')params.set('tab','replay');
+ return {page:navItems.some(x=>x.id===path)?path:'overview',params};};
 function App(){
+ const radarMemory=useRef<Any>({});
+ const health=useData('/health',60000);
+ const troubles:string[]=health.error?['服务连不上，页面上的数据不会再更新']:health.data?.problems??[];
+ const [radarOrder,setRadarOrder]=useState<Any[]>([]);
  const [page,setPageState]=useState(()=>route().page);
+ const [portfolioTab,setPortfolioTabState]=useState(()=>route().params.get('tab')??'');
  const setPage=(next:string)=>{setPageState(next);if(route().page!==next)window.history.pushState(null,'','#/'+next);};
- useEffect(()=>{const sync=()=>setPageState(route().page);window.addEventListener('popstate',sync);window.addEventListener('hashchange',sync);return()=>{window.removeEventListener('popstate',sync);window.removeEventListener('hashchange',sync);};},[]);const [symbol,setSymbol]=useState('BTC-USD');const [horizon,setHorizon]=useState('medium');const [strategy,setStrategy]=useState('trend');const [filter,setFilter]=useState('all');const [custom,setCustom]=useState<Any[]>([]);const [account,setAccount]=useState(10000);const [risk,setRisk]=useState(.5);const [toast,setToast]=useState('');
+ const setPortfolioTab=(tab:string)=>{setPortfolioTabState(tab);window.history.replaceState(null,'','#/portfolio'+(tab?'?tab='+tab:''));};
+ useEffect(()=>{const sync=()=>{const r=route();setPageState(r.page);setPortfolioTabState(r.params.get('tab')??'');};window.addEventListener('popstate',sync);window.addEventListener('hashchange',sync);return()=>{window.removeEventListener('popstate',sync);window.removeEventListener('hashchange',sync);};},[]);const [symbol,setSymbol]=useState('BTC-USD');const [horizon,setHorizon]=useState('medium');const [strategy,setStrategy]=useState('trend');const [filter,setFilter]=useState('all');const [custom,setCustom]=useState<Any[]>([]);const [account,setAccount]=useState(10000);const [risk,setRisk]=useState(.5);const [toast,setToast]=useState('');
  const alertData=useData('/alerts',15000);const alerts:Any[]=alertData.data?.alerts??[];
  const [guide,setGuide]=useState<boolean>(()=>!store.get('vector-guide-dismissed',false));
  const config=useData('/config');const screen=useData('/screen?horizon='+horizon+'&strategy='+strategy,120000);const signalTf=config.data?.horizons?.[horizon]?.interval??(horizon==='short'?'1h':'1d');const [tf,setTf]=useState<string|null>(null);const chartTf=tf??signalTf;const [studies,setStudies]=useState<string[]>(()=>store.get('vector-studies',[]));const toggleStudy=(id:string)=>setStudies(x=>{const next=x.includes(id)?x.filter(y=>y!==id):[...x,id];store.set('vector-studies',next);return next;});const forcedStudy=strategy==='macd_zero'?'macd':'';const shownStudies=forcedStudy&&!studies.includes(forcedStudy)?[...studies,forcedStudy]:studies;const hist=useData('/history?symbol='+symbol+'&horizon='+horizon+'&strategy='+strategy+(chartTf!==signalTf?'&tf='+chartTf:''),120000);const histKey=symbol+'|'+horizon+'|'+strategy;const kept=useRef<{key:string;data:Any}|null>(null);if(hist.data)kept.current={key:histKey,data:hist.data};const histData=hist.data??(kept.current?.key===histKey?kept.current.data:null);const {quote,live,error:quoteError}=useQuote(symbol);const [clock,setClock]=useState(new Date());
@@ -290,7 +302,8 @@ function App(){
  const allRows:Any[]=screen.data?.items||[];
  const rows=allRows.filter((r:Any)=>(filter==='all'||r.asset===filter));const universe=[...(config.data?.universe||[]),...custom.filter(r=>!config.data?.universe.some((x:Any)=>x.symbol===r.symbol))];const selected=universe.find((r:Any)=>r.symbol===symbol);const plan=histData?.plan;const price=quote?.price||histData?.forming?.close||histData?.bars?.at(-1)?.close;const fresh=histData&&!histData.stale&&!hist.error;const viewBars:Bar[]=hist.data?[...hist.data.bars,...(hist.data.forming?[hist.data.forming]:[])]:[];const stageNow=(()=>{const bars=hist.data?.bars;if(!studies.includes('stage')||!bars?.length)return null;const s=stage(bars);const id=s.stage.at(-1);return id?{id,ext:s.extension.at(-1)??null}:null;})();const lastAt=price&&viewBars.length?lastTimeAt(viewBars,price,hist.data?.forming?1:0):null;const lastAgo=lastAt==null?0:viewBars.length-lastAt-(hist.data?.forming?1:0);const match=allRows.filter((r:Any)=>r.plan?.eligible&&!r.stale).length;const bad=allRows.filter((r:Any)=>r.stale).length;
  const counts=(config.data?.universe||[]).reduce((acc:Any,r:Any)=>{acc[r.asset==='crypto'?'crypto':'equity']=(acc[r.asset==='crypto'?'crypto':'equity']||0)+1;return acc;},{});
- const select=(r:Any,backtest=false)=>{setCustom(old=>old.some(x=>x.symbol===r.symbol)?old:[...old,r]);setSymbol(r.symbol);setPage(backtest?'backtest':'overview')};
+ const radarIndex=radarOrder.findIndex(row=>row.symbol===symbol);
+ const select=(r:Any,backtest=false,navigation:Any[]=[])=>{setRadarOrder(navigation);if(navigation.length)radarMemory.current.anchor=r.symbol;setCustom(old=>old.some(x=>x.symbol===r.symbol)?old:[...old,r]);setSymbol(r.symbol);setPage(backtest?'backtest':'overview')};
  const saveAlert=async()=>{if(plan?.score==null||!fresh||selected?.review)return;try{await api('/alerts',{symbol,stop:plan.stop,target:plan.target,horizon});alertData.refresh();notify('已保存参考价提醒 · 服务端检查，页面关闭也会在这台 Mac 上弹通知')}catch(e:any){notify(e.message)}};
  const current=navItems.find(x=>x.id===page)!;
  const watching=alerts.filter(a=>a.status==='watching').length;
@@ -302,16 +315,16 @@ function App(){
   <aside className="sidebar">
    <div className="brand"><VernierMark/><div><span className="brand-name">VERNIER</span><small>RESEARCH CALIPER</small></div></div>
    <nav aria-label="主导航">{navGroups.map(g=><div className="nav-group" key={g.code}>
-    <div className="nav-label"><span>{g.code}</span>{g.label}<small>{g.en}</small></div>
+    <div className="nav-label" title={'hint' in g?g.hint:undefined}><span>{g.code}</span>{g.label}<small>{g.en}</small></div>
     {g.items.map(([id,title,Icon])=><button key={id} className={page===id?'active':''} aria-label={title} aria-current={page===id?'page':undefined} onClick={()=>setPage(id)}><Icon size={17}/><span className="nav-text">{title}</span>{id==='alerts'&&watching>0&&<span className="nav-count">{watching}</span>}</button>)}
    </div>)}</nav>
-   <div className="sidebar-bottom"><span className="motto" title="先让自己不会被击败，再等待可以取胜的机会"><b>先为不可胜</b><small>孙子 · 形篇 — 先控风险，再等机会</small></span><span><i className="status-dot"/>本地运行 · 只读研究</span><small>BUILD 0.5 · NO BROKER LINK</small></div>
+   <div className="sidebar-bottom"><span className="motto" title="先让自己不会被击败，再等待可以取胜的机会"><b>先为不可胜</b><small>孙子 · 形篇 — 先控风险，再等机会</small></span><span title={troubles.join('；')}><i className={'status-dot'+(troubles.length?' bad':'')}/>{troubles.length?'后台有任务停了':'本地运行 · 只读研究'}</span><small>BUILD 0.5 · NO BROKER LINK</small></div>
   </aside>
   <nav className="tabbar" aria-label="手机导航">
    {tabIds.map(id=>{const item=navItems.find(x=>x.id===id)!;const Icon=item.Icon;return <button key={id} className={page===id&&!more?'active':''} aria-current={page===id?'page':undefined} onClick={()=>go(id)}><Icon size={19}/><span>{item.title}</span>{id==='alerts'&&watching>0&&<i className="tab-count">{watching}</i>}</button>;})}
    <button className={more||!tabIds.includes(page)?'active':''} aria-expanded={more} onClick={()=>setMore(x=>!x)}><Layers size={19}/><span>更多</span></button>
   </nav>
-  {more&&<div className="more-sheet" role="dialog" aria-label="全部页面"><div className="more-backdrop" onClick={()=>setMore(false)}/><div className="more-panel">{navGroups.map(g=><div key={g.code}><div className="nav-label"><span>{g.code}</span>{g.label}</div><div className="more-grid">{g.items.map(([id,title,Icon])=><button key={id} className={page===id?'active':''} onClick={()=>go(id)}><Icon size={17}/>{title}</button>)}</div></div>)}</div></div>}
+  {more&&<div className="more-sheet" role="dialog" aria-label="全部页面"><div className="more-backdrop" onClick={()=>setMore(false)}/><div className="more-panel">{navGroups.map(g=><div key={g.code}><div className="nav-label"><span>{g.code}</span>{g.label}{'hint' in g&&<small>{g.hint}</small>}</div><div className="more-grid">{g.items.map(([id,title,Icon])=><button key={id} className={page===id?'active':''} onClick={()=>go(id)}><Icon size={17}/>{title}</button>)}</div></div>)}</div></div>}
   <div className="main-shell">
    <header className="topbar">
     <div className="breadcrumbs"><span className="crumb-sys">SYS</span><ChevronRight size={13}/>{current.group.label}<ChevronRight size={13}/><span>{current.title}</span></div>
@@ -326,10 +339,16 @@ function App(){
    </header>
    <TickerTape items={allRows.filter(r=>r.price!=null)} onPick={r=>{setSymbol(r.symbol);setPage('overview');}}/>
    <main>
+    {troubles.length>0&&<div className="notice" role="alert"><TriangleAlert size={16}/><span>{troubles.join('；')}</span></div>}
     <div className="page-heading">
      <div><span className="eyebrow">MODULE {current.group.code} · {current.code} · {current.group.en}</span><h1>{current.title}</h1><p>{pageNotes[page]}</p></div>
      <div className="heading-actions"><button className="button ghost" onClick={()=>{screen.refresh();hist.refresh();notify('正在重新读取行情；供应商缓存窗口内复用数据')}}><RefreshCw size={15}/>刷新行情</button>{page!=='backtest'&&<button className="button primary" onClick={()=>setPage('backtest')}><FlaskConical size={15}/>策略回测</button>}</div>
     </div>
+    {['overview','backtest'].includes(page)&&radarIndex>=0&&<div className="scan-buttons">
+      <button className="button ghost" disabled={radarIndex===0} onClick={()=>select(radarOrder[radarIndex-1],page==='backtest',radarOrder)}>上一只</button>
+      <button className="button ghost" onClick={()=>{radarMemory.current.anchor=symbol;setPage('screener');}}>返回榜单 · {symbol} · {radarIndex+1}/{radarOrder.length}</button>
+      <button className="button ghost" disabled={radarIndex+1===radarOrder.length} onClick={()=>select(radarOrder[radarIndex+1],page==='backtest',radarOrder)}>下一只</button>
+    </div>}
     {page==='overview'&&guide&&<Guide go={setPage} close={()=>toggleGuide(false)}/>}
     {['overview','screener'].includes(page)&&<MarketPulse useData={useData}/>}
     {page==='overview'&&<div className="summary-grid">
@@ -347,16 +366,16 @@ function App(){
       horizon={config.data?.horizons[horizon]?.label} strategy={config.data?.strategies.find((x:Any)=>x.id===strategy)?.name} asof={hist.data?.bar_end_at}/><div className="sizing"><label>研究本金（USD）<input aria-label="研究本金" type="number" min="1" value={account} onChange={e=>setAccount(Math.max(1,Number(e.target.value)))}/></label><label>单笔风险（%）<input aria-label="单笔风险" type="number" step="0.1" min="0.1" max="5" value={risk} onChange={e=>setRisk(Math.min(5,Math.max(.1,Number(e.target.value))))}/></label><div className="size-result"><span>参考仓位上限</span><b>${fmt(fresh&&plan?.score!=null&&!selected?.review?Math.min(account*.25,account*risk/100/(plan.risk_pct/100)):null)}</b></div><small>取单笔风险与 25% 仓位上限较小值；实际成交需另计费用、跳空和已有持仓。</small></div><button className="button primary full" disabled={plan?.score==null||!fresh||!!selected?.review} onClick={saveAlert}><Bell size={15}/>保存价格提醒</button><p className="fineprint">参考价不是持仓或订单。信号不成立时不建议据此开仓。</p></section>
     </div>
     <div className="bottom-grid"><section className="panel insight-panel"><div className="panel-title"><h2><Activity size={16}/>信号解读</h2><Pill tone={plan?.eligible?'lime':'muted'}>收盘确认</Pill></div><ScoreBreakdown plan={plan}/></section><section className="panel insight-panel"><div className="panel-title"><h2><Gauge size={16}/>期权风险透镜</h2><Pill tone="amber">待接数据</Pill></div><p className="options-preview">Gamma、OPEX 与波动率用于判断市场环境，不能单独证明方向或提高胜率。</p><button className="text-button" onClick={()=>setPage('options')}>记录风险观察 <ChevronRight size={15}/></button></section></div></>}
-    {page==='screener'&&<Screener horizon={horizon} strategy={strategy} open={select} request={api} useData={useData} openScorecards={()=>setPage('scorecards')}/>}
+    {page==='screener'&&<Screener memory={radarMemory} horizon={horizon} strategy={strategy} open={select} request={api} useData={useData} openScorecards={()=>setPage('scorecards')}/>}
     {page==='selection'&&<React.Suspense fallback={<Empty text="正在打开基本面选股…"/>}><SelectionLab useData={useData} request={api} open={select}/></React.Suspense>}
     {page==='queue'&&<React.Suspense fallback={<Empty text="正在打开候选队列…"/>}><CandidateQueue feed={workspace} request={api} open={select}/></React.Suspense>}
     {page==='flow'&&<React.Suspense fallback={<Empty text="正在打开市场流向…"/>}><MarketFlow useData={useData} request={api} open={select}/></React.Suspense>}
     {page==='scorecards'&&<Scorecards useData={useData} request={api}/>}
-    {page==='replay'&&<React.Suspense fallback={<Empty text="正在打开样本研究…"/>}><ReplayLab useData={useData} request={api}/></React.Suspense>}
-    {page==='portfolio'&&<PortfolioLab useData={useData} request={api}/>}
+    {page==='factors'&&<React.Suspense fallback={<Empty text="正在打开因子实验室…"/>}><FactorLab useData={useData} request={api} open={select}/></React.Suspense>}
+    {page==='portfolio'&&<PortfolioLab useData={useData} request={api} go={setPage} tab={portfolioTab} setTab={setPortfolioTab}/>}
     {page==='paper'&&<React.Suspense fallback={<Empty text="正在打开模拟盘…"/>}><PaperLab useData={useData} request={api}/></React.Suspense>}
     {page==='onchain'&&<ChainContext useData={useData}/>}
-    {page==='backtest'&&<Backtest symbol={symbol} setSymbol={setSymbol} horizon={horizon} setHorizon={setHorizon} config={{...config.data,universe}} notify={notify}/>}
+    {page==='backtest'&&<Backtest symbol={symbol} setSymbol={setSymbol} horizon={horizon} setHorizon={setHorizon} config={{...config.data,universe}} notify={notify} go={setPage}/>}
     {page==='options'&&<Options notify={notify}/>}
     {page==='library'&&<Library notify={notify} strategies={config.data?.strategies||[]}/>}
     {page==='alerts'&&<section className="panel"><div className="panel-title"><h2>参考价提醒</h2><Pill>非交易订单</Pill></div><div className="notice"><TriangleAlert size={18}/><span>服务端每 {alertData.data?.check_seconds??20} 秒检查一次，页面关着也照常检查：Crypto 只用 90 秒内的报价，美股用 5 分钟内的延迟报价。触发后在运行服务的这台 Mac 上弹系统通知，任何设备打开页面都会看到。电脑休眠、断网或服务停止时暂停检查。止损提醒不能保证成交，也不能限制实际亏损。{alertData.data?.error&&<b className="red"> 上次检查出错：{alertData.data.error}</b>}</span></div>{alertData.error?<Empty text={alertData.error}/>:!alerts.length?<Empty text="在市场总览选中标的后，点「保存价格提醒」"/>:<div className="table-wrap"><table><thead><tr><th>标的</th><th>参考止损</th><th>参考止盈</th><th>状态</th><th>最近报价</th><th>触发价</th><th/></tr></thead><tbody>{alerts.map(a=><tr key={a.id}><td><b>{a.symbol}</b></td><td className="red">{fmt(a.stop)}</td><td className="green">{fmt(a.target)}</td><td><Pill tone={a.status==='stop'?'red':a.status==='target'?'lime':'muted'}>{a.status==='watching'?'等待触发':a.status==='stop'?'触及止损':'触及止盈'}</Pill>{a.hit_time&&<small className="subtle"> {date(a.hit_time)} ET</small>}</td><td>{a.last_price==null?'—':<>{fmt(a.last_price)}<small className="subtle"> {date(a.last_quote_at)}</small></>}</td><td>{fmt(a.hit_price)}</td><td><button className="icon-button" aria-label="删除提醒" onClick={()=>removeAlert(a.id)}><X size={16}/></button></td></tr>)}</tbody></table></div>}</section>}
@@ -416,7 +435,11 @@ function SymbolBreakdown({rows,excluded,name}:{rows:Any[];excluded?:Record<strin
  </section>;
 }
 
-function Backtest({symbol,setSymbol,horizon,setHorizon,config,notify}:Any){
+// What the form would run, to tell whether the result on screen still matches it.
+const backtestKey=(mode:string,target:string,horizon:string,p:Any)=>JSON.stringify([mode,target,horizon,
+ ...['capital','fee_bps','slippage_bps','risk_pct','max_position_pct'].map(k=>Number(p[k])),mode==='single'?p.start||'':'',mode==='single'?p.end||'':'']);
+const VERDICTS:Record<string,string>={pass:'通过',warn:'证据不足',fail:'未通过'};
+function Backtest({symbol,setSymbol,horizon,setHorizon,config,notify,go}:Any){
  const [busy,setBusy]=useState(false);const [error,setError]=useState('');const [result,setResult]=useState<any>(null);const [chosen,setChosen]=useState('trend');const [overlay,setOverlay]=useState(false);
  const [params,setParams]=useState<Any>({capital:10000,fee_bps:10,slippage_bps:5,risk_pct:1,max_position_pct:25,start:'',end:''});
  const history=useData('/runs');
@@ -425,28 +448,40 @@ function Backtest({symbol,setSymbol,horizon,setHorizon,config,notify}:Any){
  const baskets=useData('/basket',polling?1500:0);
  const job=baskets.data?.job;
  const basketRun=result?.kind==='basket';
+ const inflight=useRef(false);const [ranKey,setRanKey]=useState('');
+ const formKey=backtestKey(mode,mode==='basket'?basketId+(basketId==='custom'?':'+customList.toUpperCase().split(/[\s,，]+/).filter(Boolean).sort().join(','):''):symbol,horizon,params);
+ const stale=!!result&&!busy&&ranKey!==formKey;
+ const ranged=!!(params.start||params.end);
  const selected=result?.results.find((r:Any)=>r.id===chosen)??result?.results[0];
  const costPreset=COSTS.find(([,,fee,slip])=>fee===params.fee_bps&&slip===params.slippage_bps)?.[0];
  const run=async(target?:{symbol:string;horizon:string})=>{
+  if(inflight.current)return;
   const s=target?.symbol??symbol,h=target?.horizon??horizon;
   if(target?.symbol.startsWith('@')){const id=target.symbol.slice(1);setMode('basket');setBasketId(id);setHorizon(h);return runBasket(id,h);}
   if(target){setMode('single');setSymbol(s);setHorizon(h);}
-  setBusy(true);setError('');
-  try{const r=await api('/backtest',{symbol:s,horizon:h,...params});setResult(r);history.refresh();notify('回测完成，数据快照与结果已保存到本地')}
-  catch(e:any){setError(e.message)}finally{setBusy(false)}
+  inflight.current=true;setBusy(true);setError('');
+  try{const r=await api('/backtest',{symbol:s,horizon:h,...params});setResult(r);setRanKey(backtestKey('single',s,h,params));history.refresh();notify(r.reused?'同样的设置和数据已有记录，直接打开，没有另存一份':'回测完成，数据快照与结果已保存到本地')}
+  catch(e:any){setError(e.message)}finally{inflight.current=false;setBusy(false)}
  };
- const load=async(id:string)=>{setError('');try{const r=await api('/runs/'+id);setResult(r);setHorizon(r.horizon);setParams({...r.params,start:'',end:'',...r.requested_dates});if(r.kind==='basket'){setMode('basket');if(r.basket)setBasketId(r.basket);}else{setMode('single');setSymbol(r.symbol);}}catch(e:any){setError(e.message)}};
+ const load=async(id:string)=>{setError('');try{const r=await api('/runs/'+id);const p={...params,...r.params,start:'',end:'',...r.requested_dates};setResult(r);setHorizon(r.horizon);setParams(p);
+  if(r.kind==='basket'){const b=r.basket||basketId;const list=b==='custom'?(r.symbols??[]).join(', '):customList;setMode('basket');setBasketId(b);if(b==='custom')setCustomList(list);
+   setRanKey(backtestKey('basket',b+(b==='custom'?':'+list.toUpperCase().split(/[\s,，]+/).filter(Boolean).sort().join(','):''),r.horizon,p));}
+  else{setMode('single');setSymbol(r.symbol);setRanKey(backtestKey('single',r.symbol,r.horizon,p));
+   if(p.start||p.end)notify(`已载入记录：区间 ${p.start||'最早'} 至 ${p.end||'最新'} 也一并带入左边的表单`);}}catch(e:any){setError(e.message)}};
+ const remove=async(r:Any)=>{if(!window.confirm(`删除 ${date(r.created)} 的「${r.symbol}」回测记录？删除后无法恢复。`))return;
+  try{await api('/runs/'+r.id+'/delete',{});if(result?.id===r.id)setResult(null);history.refresh();}catch(e:any){setError(e.message)}};
  const runBasket=async(id=basketId,h=horizon)=>{
-  setBusy(true);setError('');
+  if(inflight.current||polling)return;
+  inflight.current=true;setBusy(true);setError('');
   try{const {start,end,...costs}=params;const receipt=await api('/basket',{basket:id,symbols:id==='custom'?customList:undefined,horizon:h,...costs});setLaunched(receipt.id);setPolling(true);}
-  catch(e:any){setError(e.message);setBusy(false);}
+  catch(e:any){setError(e.message);setBusy(false);}finally{inflight.current=false;}
  };
  useEffect(()=>{
   if(!job)return;
   if(job.state==='running'){if(!polling){setPolling(true);setLaunched(job.id);setBusy(true);}return;}
   if(polling&&job.id===launched){
    setPolling(false);setBusy(false);
-   if(job.state==='complete'&&job.result_id){load(job.result_id);history.refresh();notify('篮子回测完成，结果已保存到本地');}
+   if(job.state==='complete'&&job.result_id){load(job.result_id);history.refresh();notify(job.reused?'同样的篮子和数据已有记录，直接打开，没有另存一份':'篮子回测完成，结果已保存到本地');}
    else if(job.state==='error')setError(job.error||'篮子回测失败');
   }
  },[baskets.data]);
@@ -481,7 +516,7 @@ function Backtest({symbol,setSymbol,horizon,setHorizon,config,notify}:Any){
     <div className="segments mode-switch" role="group" aria-label="回测范围"><button className={mode==='single'?'selected':''} aria-pressed={mode==='single'} onClick={()=>setMode('single')}>单一标的</button><button className={mode==='basket'?'selected':''} aria-pressed={mode==='basket'} onClick={()=>setMode('basket')}>标的篮子</button></div>
     <fieldset><legend><span>A</span>{mode==='basket'?'篮子与周期':'标的与周期'}</legend>
      {mode==='single'?<label>研究标的<select value={symbol} onChange={e=>setSymbol(e.target.value)}>{!config?.universe.some((x:Any)=>x.symbol===symbol)&&<option>{symbol}</option>}{config?.universe.map((x:Any)=><option key={x.symbol} value={x.symbol}>{x.symbol} · {x.name}</option>)}</select></label>:<>
-      <label>标的篮子<select value={basketId} onChange={e=>setBasketId(e.target.value)}>{(baskets.data?.presets??[{id:'etf',label:'固定 ETF 池',count:15}]).map((x:Any)=><option key={x.id} value={x.id}>{x.label}{x.count?` · ${x.count} 只`:''}</option>)}</select><small>每个标的一份独立等额资金；所有标的用同一日期切分留出期，交易汇总后体检。</small></label>
+      <label>标的篮子<select value={basketId} onChange={e=>setBasketId(e.target.value)}>{(baskets.data?.presets??[{id:'etf',label:'固定 ETF 池',count:15}]).map((x:Any)=><option key={x.id} value={x.id}>{x.label}{x.count?` · ${x.count} 只`:''}</option>)}</select><small>每个标的一份独立等额资金，检验规则本身；所有标的用同一日期切分留出期，交易汇总后体检。想让一笔钱在标的之间轮动，用<button className="link-button" onClick={()=>go('portfolio')}>组合回测<ArrowRight size={11}/></button></small></label>
       {basketId==='custom'&&<label>代码列表<textarea rows={3} value={customList} onChange={e=>setCustomList(e.target.value)} spellCheck={false}/><small>逗号或空格分隔，{baskets.data?.limits?.min??3}–{baskets.data?.limits?.max??40} 个；Crypto 与美股不能混在同一篮子。</small></label>}
      </>}
      <label>持有周期<select value={horizon} onChange={e=>setHorizon(e.target.value)}>{Object.entries(config?.horizons||{}).map(([id,p]:[string,any])=><option key={id} value={id}>{p.label} · {p.interval} · EMA {p.fast}/{p.slow}</option>)}</select><small>{config?.horizons?.[horizon]?.description}</small></label>
@@ -497,6 +532,7 @@ function Backtest({symbol,setSymbol,horizon,setHorizon,config,notify}:Any){
      <div className="form-grid two"><label>开始日期<input type="date" value={params.start} onChange={e=>setParams({...params,start:e.target.value})}/></label><label>结束日期<input type="date" value={params.end} onChange={e=>setParams({...params,end:e.target.value})}/></label></div>
      <small className="hint">回测使用研究历史：日线约 10 年，美股小时线 730 天，Crypto 小时线 1 年。开始日期之前的行情用于指标预热；前置数据不足时，结果以实际起点为准。</small>
     </fieldset>}
+    {mode==='single'&&<div className={'range-line'+(ranged?' amber':'')}>区间：{ranged?`${params.start||'最早'} 至 ${params.end||'最新'}`:'全部历史'}{ranged&&<button className="link-button" onClick={()=>setParams({...params,start:'',end:''})}>清除，用全部历史</button>}</div>}
     <button className="button primary full run-button" disabled={busy} onClick={()=>mode==='basket'?runBasket():run()}>{busy?<LoaderCircle size={17} className="spin"/>:<Play size={16}/>} {busy?(polling?'篮子回测进行中…':'正在运行全部策略…'):mode==='basket'?'运行篮子回测':'运行策略对比'}</button>
     {polling&&job?.state==='running'&&<div className="scan-job job-meter"><span>{job.label} · {job.done}/{job.total} · {job.current??'准备中'}</span><progress max={Math.max(1,job.total)} value={job.done} aria-label="篮子取数进度"/><small>未缓存的标的按公开接口限速逐个读取，最长约 1 分钟；可离开本页，回来后继续显示。</small></div>}
     {error&&<div className="notice error">{error}</div>}
@@ -510,6 +546,7 @@ function Backtest({symbol,setSymbol,horizon,setHorizon,config,notify}:Any){
    <div className="quick-start"><span>一键示例</span>{QUICK.map(([s,h,label])=><button key={label} className="button ghost" disabled={busy} onClick={()=>run({symbol:s,horizon:h})}><Play size={13}/>{label}</button>)}</div>
    <ol className="pipeline">{['真实历史快照','固定规则 · 不调参','下一根开盘成交','留出期 + 成本压力','体检单'].map((x,i)=><li key={x}><span>{String(i+1).padStart(2,'0')}</span>{x}</li>)}</ol>
   </section>:<>
+   {stale&&<div className="notice stale-banner"><TriangleAlert size={16}/><span>左边的设置改过了，下面仍是上次运行的结果（{result.symbol} · {config?.horizons?.[result.horizon]?.label}）。</span></div>}
    <div className="result-bar"><div><Pill tone="lime">已完成</Pill><b>{result.symbol} · {config?.horizons?.[result.horizon]?.label}</b>{basketRun&&<Pill tone="amber">篮子 · {result.coverage?.used}/{result.coverage?.requested} 个标的</Pill>}<span className="subtle">{day(result.start??result.results[0].full.start)} — {day(result.end??result.results[0].full.end)}</span></div><a className="button ghost" href={'/api/runs/'+result.id+'/csv'} download={'vector-'+result.id+'.csv'}><Download size={15}/>成交明细 CSV</a></div>
    <div className="strategy-tabs" role="tablist" aria-label="选择策略">{result.results.map((r:Any,i:number)=><button key={r.id} role="tab" aria-selected={r.id===selected?.id} className={'strategy-tab '+(r.id===selected?.id?'active':'')} onClick={()=>setChosen(r.id)}>
     <span className="plate">STRAT-{String(i+1).padStart(2,'0')}</span><b>{r.name}</b>
@@ -517,7 +554,8 @@ function Backtest({symbol,setSymbol,horizon,setHorizon,config,notify}:Any){
     <Stamp checks={r.checks}/>
    </button>)}</div>
    <Inspection checks={selected?.checks} basket={basketRun}/>
-   <div className="metrics-row">{metrics.map(([name,value,hint,cls])=><div className="panel mini-metric" key={name}><span>{name}</span><b className={cls||''}>{value}</b><small>{hint}</small></div>)}</div>
+   {m.trades!=null&&m.trades<30&&<div className={'notice'+(m.trades<10?' small-sample':'')}><TriangleAlert size={16}/><span>{m.trades<10?`全样本只有 ${m.trades} 笔平仓：下面的胜率、夏普、Alpha 等比率在这么少的交易上没有统计意义，只作记录。`:`全样本 ${m.trades} 笔平仓，比率的误差很大，看 95% 区间。`}{basketRun?'':'单一标的样本太少时，换成「标的篮子」汇总多个标的。'}</span></div>}
+   <div className={'metrics-row'+(m.trades!=null&&m.trades<10?' faded':'')}>{metrics.map(([name,value,hint,cls])=><div className="panel mini-metric" key={name}><span>{name}</span><b className={cls||''}>{value}</b><small>{hint}</small></div>)}</div>
    <section className="panel"><div className="panel-title"><h2>净值曲线 · {selected?.name}</h2><div className="mini-segments" role="group" aria-label="对照曲线"><button className={overlay?'':'active'} aria-pressed={!overlay} onClick={()=>setOverlay(false)}>仅策略</button><button className={overlay?'active':''} aria-pressed={overlay} onClick={()=>setOverlay(true)}>叠加买入持有</button></div></div><div className="chart-legend"><span><i className="legend-dot gold"/>{basketRun?'等权组合净值':'策略净值'} · 全样本</span>{overlay&&<span><i className="legend-dot steel"/>{basketRun?'各标的满仓买入持有 · 等权':'100% 买入持有（满仓，同一坐标）'}</span>}<span><i className="legend-dot red-bg"/>回撤</span><span><i className="legend-dot ice"/>留出期起点</span></div><EquityChart result={selected?.full} split={result.split_time} benchmark={overlay}/><div className="panel-foot">{selected?.full.status} · {basketRun?`${result.symbols?.length} 个独立等额子账户合计，子账户之间不共享现金；每个子账户单仓最多 ${result.params?.max_position_pct??25}% 资金`:`策略单仓最多 ${result.params?.max_position_pct??25}% 资金`}，买入持有为满仓，收益不能直接比较 · 未计现金分红、税与市场冲击</div></section>
    <section className="panel"><div className="panel-title"><h2>留出期表现</h2><Pill>后 30% · 参数未调优</Pill></div><div className="table-wrap"><table><thead><tr><th>策略</th><th>前段收益</th><th>留出收益</th><th>双倍成本</th><th>留出回撤</th><th>留出胜率</th><th>笔数</th><th>盈亏因子</th><th title="留出期年化 Alpha 除以年化残差波动">留出评估比率</th><th title="留出期平均 R 归零时的单边成本（手续费 + 滑点）">归零成本</th></tr></thead><tbody>{result.results.map((r:Any)=><tr key={r.id} className={r.id===selected?.id?'row-selected':''} onClick={()=>setChosen(r.id)}><td>{r.name}</td><td>{pct(r.train.return_pct)}</td><td className={tone(r.test.return_pct)}>{pct(r.test.return_pct)}</td><td className={tone(r.stress?.return_pct)}>{pct(r.stress?.return_pct)}</td><td>{fmt(r.test.max_drawdown_pct)}%</td><td>{r.test.win_rate==null?'—':fmt(r.test.win_rate,1)+'%'}</td><td>{r.test.trades}{r.test.trades<30&&<small className="amber">样本不足</small>}</td><td>{fmt(r.test.profit_factor)}</td><td className={tone(r.test.information_ratio)}>{r.test.information_ratio==null?'—':fmt(r.test.information_ratio)}</td><td className={r.costs?.state==='none'?'red':''}>{breakEven(r.costs)}</td></tr>)}</tbody></table></div><div className="panel-foot">{result.ranking_note}</div></section>
    <section className="panel"><div className="panel-title"><h2>跨时段稳定性</h2><Pill>固定规则 · 非调参 Walk-forward</Pill></div><div className="fold-grid">{selected?.folds.map((f:Any,i:number)=><div key={i}><span>时段 {i+1}</span><b className={tone(f.return_pct)}>{pct(f.return_pct)}</b><small>{f.trades} 笔 · 回撤 {fmt(f.max_drawdown_pct)}%</small></div>)}</div></section>
@@ -526,7 +564,15 @@ function Backtest({symbol,setSymbol,horizon,setHorizon,config,notify}:Any){
    <section className="panel"><div className="panel-title"><h2>最近模拟成交</h2><Pill>{selected?.full.trade_count??selected?.full.trades.length} 笔</Pill></div><div className="table-wrap"><table><thead><tr>{basketRun&&<th>标的</th>}<th>入场 / UTC</th><th>退出 / UTC</th><th>入场价</th><th>退出价</th><th>净盈亏</th><th>R</th><th>持有</th><th>退出原因</th></tr></thead><tbody>{selected?.full.trades.slice(-8).reverse().map((t:Any,i:number)=><tr key={i}>{basketRun&&<td><b>{t.symbol}</b></td>}<td>{day(t.entry_time)}</td><td>{day(t.exit_time)}</td><td>{fmt(t.entry)}</td><td>{fmt(t.exit)}</td><td className={tone(t.pnl)}>{fmt(t.pnl)}</td><td className={tone(t.r)}>{t.r==null?'—':fmt(t.r)}</td><td>{t.bars??'—'} 根</td><td>{REASONS[t.reason as string]||t.reason}</td></tr>)}</tbody></table>{!selected?.full.trades.length&&<Empty text="这一策略在区间内没有成交"/>}</div></section>
    <div className="fineprint">来源：{result.source.source} · 数据快照 {result.snapshot_hash.slice(0,16)} · 规则 {result.version}{result.engine?' · 引擎 '+result.engine:''}{result.source.stale?' · 使用缓存历史，数据更新异常':''}</div>
   </>}</div></div>
-  <section className="panel run-history"><div className="panel-title"><h2><Clock size={16}/>本地实验记录</h2><Pill>SQLite 持久保存</Pill></div>{history.data?.length?<div className="history-list">{history.data.map((r:Any)=><button key={r.id} onClick={()=>load(r.id)}>{r.kind==='basket'?<Layers size={16}/>:<FlaskConical size={16}/>}<b>{r.symbol}</b>{r.kind==='basket'&&<Pill tone="amber">篮子</Pill>}<span>{config?.horizons?.[r.horizon]?.label}</span><small>{date(r.created)} ET</small><small>{r.params?.fee_bps}+{r.params?.slippage_bps} bps</small><code>{r.id}</code><ChevronRight size={15}/></button>)}</div>:<Empty text="尚无回测记录，运行后自动保存"/>}</section></>;
+  <section className="panel run-history"><div className="panel-title"><h2><Clock size={16}/>本地实验记录</h2><small>点一行打开 · 同样的设置和数据只存一份</small></div>{history.data?.length?<div className="table-wrap"><table className="record-table"><thead><tr><th>时间</th><th>标的</th><th>周期</th><th>区间</th><th>成本</th><th>体检</th><th/></tr></thead><tbody>{history.data.map((r:Any)=>{const counts=(r.strategies??[]).reduce((a:Any,x:Any)=>{a[x.status]=(a[x.status]||0)+1;return a;},{});const asked=r.dates?.start||r.dates?.end;return <tr key={r.id} className={'clickable '+(r.id===result?.id?'selected-row':'')} onClick={()=>load(r.id)}>
+   <td>{date(r.created)} ET</td>
+   <td><b>{r.symbol}</b>{r.kind==='basket'&&<small>篮子{r.coverage?` · ${r.coverage.used}/${r.coverage.requested} 个标的`:''}</small>}</td>
+   <td>{config?.horizons?.[r.horizon]?.label??r.horizon}</td>
+   <td className={asked?'amber':''}>{typeof r.start==='number'?day(r.start):r.start??'—'} 至 {typeof r.end==='number'?day(r.end):r.end??'—'}<small>{asked?'手动指定区间':'全部历史'}</small></td>
+   <td>{r.params?.fee_bps}+{r.params?.slippage_bps} bps<small>单笔风险 {r.params?.risk_pct}%</small></td>
+   <td>{Object.keys(VERDICTS).some(k=>counts[k])?Object.entries(VERDICTS).filter(([k])=>counts[k]).map(([k,label])=><span key={k} className={'verdict-count '+k}>{label} {counts[k]}</span>):<span className="subtle">旧记录，未体检</span>}<small>{r.strategies?.length?`${r.strategies.length} 套规则 · 留出期 ${Math.min(...r.strategies.map((x:Any)=>x.trades??0))}–${Math.max(...r.strategies.map((x:Any)=>x.trades??0))} 笔`:''}</small></td>
+   <td><button className="icon-button" aria-label="删除这条记录" onClick={e=>{e.stopPropagation();remove(r);}}><Trash2 size={15}/></button></td>
+  </tr>;})}</tbody></table></div>:<Empty text="尚无回测记录，运行后自动保存"/>}</section></>;
 }
 
 // datetime-local values are wall-clock text; these read and write them as New York time.

@@ -1,3 +1,5 @@
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 """Classic chart studies, ported from piecioshka/tradingview-pine-scripts (MPL-2.0) with Pine semantics.
 
 Every series is causal (value i uses bars 0..i only) and None during warm-up, so the same

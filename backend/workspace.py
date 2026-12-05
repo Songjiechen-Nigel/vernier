@@ -1,5 +1,6 @@
 """Local candidate lists, immutable close alerts, and SEC document links."""
 from contextlib import closing
+import datetime as dt
 import json
 import time
 from urllib.parse import quote
@@ -7,14 +8,24 @@ from urllib.parse import quote
 import fundamentals
 import market
 from control_pool import STOCKS
+from universe import find
+from us_sessions import NY
+
+
+def listed(symbol):
+    """Fixed-pool stocks get the fundamental snapshot; other US stocks and ETFs from the radar get its daily plan."""
+    if symbol in STOCKS:
+        return True
+    info = find(symbol)
+    return bool(info) and info['asset'] in ('stock','etf') and not info.get('review')
 
 
 def save(body):
     symbol = str(body.get('symbol','')).strip().upper()
     name = str(body.get('list','')).strip()
     action = body.get('action','add')
-    if symbol not in STOCKS or not 1<=len(name)<=32 or action not in ('add','remove'):
-        raise ValueError('请输入固定池股票、列表名称与有效操作')
+    if not 1<=len(name)<=32 or action not in ('add','remove') or (action=='add' and not listed(symbol)):
+        raise ValueError('请输入美股或 ETF 代码、列表名称与有效操作')
     from selection import status as selection_status
     latest = selection_status() if action=='add' else None
     with closing(market.db()) as db, db:
@@ -61,7 +72,22 @@ def status():
             '(SELECT MAX(t.day) FROM candidate_observations t WHERE t.symbol=o.symbol)')}
         alerts = [dict(json.loads(raw),created=created) for created,raw in db.execute(
             'SELECT created,payload FROM candidate_alerts ORDER BY day DESC,symbol LIMIT 75')]
+        for symbol in {row['symbol'] for row in lists} - set(STOCKS):
+            found = db.execute("SELECT payload FROM scan_results WHERE symbol=? AND interval='1d'",(symbol,)).fetchone()
+            observations[symbol] = radar_observation(symbol, market.unpack(found[0]) if found else None)
     return dict(lists=lists,observations=observations,alerts=alerts)
+
+
+def radar_observation(symbol, scan):
+    """The radar's latest daily read under the medium two-EMA rule; no close alerts outside the fixed pool."""
+    plan = ((scan or {}).get('plans') or {}).get('medium',{}).get('trend')
+    if not plan:
+        return dict(symbol=symbol,source='radar',state='radar_missing',score=None,plan={},date=None)
+    day = dt.datetime.fromtimestamp(scan['bar_end']-1,NY).date().isoformat() if scan.get('bar_end') else None
+    # A failed refresh keeps the last good read; show it, marked stale, rather than nothing.
+    state = 'radar_stale' if scan.get('stale') or scan.get('error') else 'radar_ready' if plan.get('eligible') else 'radar_wait'
+    return dict(symbol=symbol,source='radar',state=state,score=plan.get('score'),date=day,
+                plan=dict(trigger=plan.get('entry'),stop=plan.get('stop')))
 
 
 def filings(cik):

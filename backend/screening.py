@@ -1,4 +1,5 @@
 """Persist lightweight score snapshots and refresh them with one bounded worker."""
+import datetime as dt
 import json
 import math
 import threading
@@ -8,6 +9,8 @@ from contextlib import closing
 
 import market
 import hotlist
+from divergence import bottom_tags
+from us_sessions import NY, bounds
 from control_pool import POOLS, VERSION as POOL_VERSION
 import scorecards
 from market_context import read_benchmark, relative_strength
@@ -31,12 +34,15 @@ def record_history(h):
     bars = h['bars']
     row = dict(
         price=bars[-1]['close'], change=100*(bars[-1]['close']/bars[-2]['close']-1),
-        asof=h['last_bar_at'], bar_end=h['bar_end_at'], fetched_at=h['fetched_at'],
+        asof=h['last_bar_at'], bar_end=h['bar_end_at'],
+        previous_end=market.bar_end(bars[-2]['time'],interval,h['asset']=='crypto'), fetched_at=h['fetched_at'],
         source=h['source'], delay=h['delay'], stale=h['stale'], error=h['error'],
         plans={name: {sid: plan(bars,name,sid) for sid in STRATEGY_IDS}
                for name, spec in HORIZONS.items() if spec['interval'] == interval},
     )
     if interval == '1d':
+        if h['asset'] != 'crypto':
+            row['macd_bottom'] = bottom_tags(bars)
         row['daily_closes'] = {date:bar['close'] for date,bar in
                                scorecards.daily_rows(bars[-26:],h['asset']=='crypto').items()}
     with closing(market.db()) as connection, connection:
@@ -62,7 +68,24 @@ def job_status():
     with _job_lock:
         return {k:v for k,v in _job.items() if k!='scope_symbols'} if _job else None
 
-def listing(group, horizon, strategy, search='', sort='score', desc=True, page=1, size=30, include_review=False, focus='all', hot=False):
+def completed_bar_end(interval, crypto, now):
+    if crypto:
+        seconds = market.seconds_for(interval)
+        return int(now // seconds) * seconds
+    current = dt.datetime.fromtimestamp(now, NY)
+    for offset in range(10):
+        window = bounds(current.date() - dt.timedelta(days=offset))
+        if not window:
+            continue
+        start, end = (stamp.timestamp() for stamp in window)
+        if now >= end:
+            return end
+        if interval == '1h' and now >= start + 3600:
+            return start + int((now - start) // 3600) * 3600
+    return None
+
+
+def listing(group, horizon, strategy, search='', sort='score', desc=True, page=1, size=30, include_review=False, focus='all', hot=False, history=False, navigation=False, locate=''):
     if group not in GROUPS or horizon not in HORIZONS or strategy not in STRATEGY_IDS or sort not in SORTS or focus not in ('all','setups','risk'):
         raise ValueError('未知筛选条件')
     market_type = 'crypto' if group == 'crypto' else 'us'
@@ -70,6 +93,7 @@ def listing(group, horizon, strategy, search='', sort='score', desc=True, page=1
     hot_data=hotlist.lookup(catalog) if hot and group=='stock' else None
     hot_rows=hot_data['items'] if hot_data else {}
     interval = HORIZONS[horizon]['interval']
+    rank_end = completed_bar_end(interval, group=='crypto', time.time())
     scores = result_cache(interval)
     daily = {} if market_type=='crypto' else scores if interval=='1d' else result_cache('1d')
     benchmark = read_benchmark() if market_type=='us' and any(x.get('daily_closes') for x in daily.values()) else {'stale': True}
@@ -99,7 +123,7 @@ def listing(group, horizon, strategy, search='', sort='score', desc=True, page=1
             state = 'error'
         elif not p:
             state = 'pending'
-        elif market.stale_bar(props['bar_end'], interval, group=='crypto', props['fetched_at']):
+        elif props['bar_end'] != rank_end or market.stale_bar(props['bar_end'], interval, group=='crypto', props['fetched_at']):
             state = 'stale'
         elif p['score'] is None:
             state = 'insufficient'
@@ -122,6 +146,24 @@ def listing(group, horizon, strategy, search='', sort='score', desc=True, page=1
                      key=lambda x:(-x['relative_strength'],x['symbol']))[:5]
     if focus!='all':
         rows = [row for row in rows if row['watch']==focus]
+    # Scores come in a few steps; ties are listed by symbol, so the order inside a step means nothing.
+    levels = {}
+    for row in rows:
+        if row['state']=='ready' and row['score'] is not None:
+            levels[row['score']] = levels.get(row['score'],0)+1
+    previous_end = completed_bar_end(interval,group=='crypto',rank_end-.01) if rank_end else None
+    previous_day = (dt.datetime.fromtimestamp(previous_end-1,dt.timezone.utc).date().isoformat()
+                    if previous_end else None)
+    for row in rows:
+        same_span = row.get('previous_end') == previous_end if previous_end is not None else False
+        if interval=='1d' and 'previous_end' not in row:
+            # Legacy daily caches keep dated closes. Hourly legacy rows must be refreshed once.
+            days = sorted(scores.get(row['symbol'],{}).get('daily_closes',{}))
+            same_span = len(days)>=2 and days[-2]==previous_day
+        row['comparable'] = row['state']=='ready' and (sort!='change' or same_span)
+    historical_count = sum(not r['comparable'] for r in rows)
+    if sort in ('change', 'price'):
+        rows = [r for r in rows if (not r['comparable']) == history]
     key = 'market_cap' if sort=='cap' else sort
     known = [x for x in rows if x.get(key) is not None]
     unknown = [x for x in rows if x.get(key) is None]
@@ -130,16 +172,19 @@ def listing(group, horizon, strategy, search='', sort='score', desc=True, page=1
     unknown.sort(key=lambda x:x['symbol'])
     ordered = known + unknown
     pages = max(1, math.ceil(len(rows)/size))
+    if locate:
+        page = next((i // size + 1 for i,r in enumerate(ordered) if r['symbol']==locate), page)
     page = min(max(1,page),pages)
-    return dict(items=ordered[(page-1)*size:page*size], page=page, pages=pages, count=len(rows),
+    return dict(navigation=[{k:r.get(k) for k in ('symbol','name','asset','review')} for r in ordered] if navigation else None,
+                rank_end=rank_end, historical_count=historical_count, items=ordered[(page-1)*size:page*size], page=page, pages=pages, count=len(rows),
                 group_total=len(pool), excluded=excluded, coverage=coverage, covered_total=sum(coverage.values()),
-                watch_counts=watch_counts,
+                watch_counts=watch_counts, score_levels=sorted(levels.items(), key=lambda x:-x[0]),
                 hot={k:v for k,v in hot_data.items() if k!='items'}|{'count':len(hot_rows)} if hot_data else None,
                 leaders=leaders, benchmark_date=benchmark.get('date') if not benchmark['stale'] else None, directory={
                     k:v for k,v in catalog.items() if k!='items'
                 }, job=job_status())
 
-def launch(group, horizon, symbols=None, include_review=False, strategy='chan', hot=False, *, daily=None):
+def launch(group, horizon, symbols=None, include_review=False, strategy='chan', hot=False, *, daily=None, batch=None, retry_symbols=None, priority=()):
     if group not in GROUPS or horizon not in HORIZONS or strategy not in STRATEGY_IDS:
         raise ValueError('未知市场或周期')
     catalog = directory('crypto' if group=='crypto' else 'us')
@@ -154,7 +199,11 @@ def launch(group, horizon, symbols=None, include_review=False, strategy='chan', 
         if not isinstance(symbols,list) or len(symbols)>100 or any(not isinstance(s,str) for s in symbols):
             raise ValueError('扫描请求超出范围')
         eligible.intersection_update(symbols)
-    if daily and not hot:
+    if batch == 'crypto30':
+        eligible.intersection_update(x['symbol'] for x in catalog['items'] if x.get('rank'))
+        if len(eligible) != 30 or catalog.get('error'):
+            raise ValueError('Crypto Top 30 目录不完整，等待刷新')
+    if daily and not hot and batch is None:
         eligible = set(POOLS[group])
     if daily and hot and (hot_data['basis']!='closed' or hot_data['date']!=daily):
         raise ValueError('当日热门榜尚未发布')
@@ -175,19 +224,24 @@ def launch(group, horizon, symbols=None, include_review=False, strategy='chan', 
         queue.sort(key=lambda s:hot_data['items'][s]['priority'])
     else:
         queue.sort(key=lambda s:(s in cache,cache.get(s,{}).get('fetched_at',0),s))
+    if retry_symbols is not None:
+        queue = [symbol for symbol in queue if symbol in retry_symbols]
+    priority_set = set(priority)
+    if priority_set:
+        queue.sort(key=lambda s: s not in priority_set)
     global _job
     with _job_lock:
         if _job and _job['state'] in ('running','stopping'):
             raise ValueError('已有扫描运行中')
         _stop.clear()
         _job = dict(id=uuid.uuid4().hex[:12], group=group, interval=interval,
-                    horizon=horizon,strategy=strategy, scope='hot' if hot else 'fixed' if daily else 'page' if symbols is not None else 'group',
+                    horizon=horizon,strategy=strategy, scope=batch or ('hot' if hot else 'fixed' if daily else 'page' if symbols is not None else 'group'),
                     daily=daily,scope_symbols=sorted(eligible),started=time.time(),state='running',
                     total=len(queue), done=0, errors=0, current=None)
         snapshot = {k:v for k,v in _job.items() if k!='scope_symbols'}
     directory_info = {k:v for k,v in catalog.items() if k!='items'}
     if daily:
-        directory_info.update(fixed_pool_version=POOL_VERSION if not hot else None,scheduled_session=daily)
+        directory_info.update(fixed_pool_version=POOL_VERSION if not hot and not batch else None,scheduled_session=daily)
     if hot_data:
         directory_info['candidate_date']=hot_data['date']
         directory_info['candidate_basis']=hot_data['basis']
@@ -196,11 +250,11 @@ def launch(group, horizon, symbols=None, include_review=False, strategy='chan', 
 
 def run(queue, interval, directory_info):
     state = 'complete'
-    reference, error = {}, None
+    reference, reference_error = {}, None
     try:
         if interval=='1d':
-            reference,error=scorecards.read_reference(_job['group'])
-            if error and 'HTTP 429' in error:
+            reference,reference_error=scorecards.read_reference(_job['group'])
+            if reference_error and 'HTTP 429' in reference_error:
                 state='rate_limited'
                 return
         for symbol in queue:
@@ -231,7 +285,7 @@ def run(queue, interval, directory_info):
                 dict(job,strategy=spec['id'],id=job['id'] if spec['id']==job['strategy'] else job['id']+'-'+spec['id'])
                 for spec in RANKING_STRATEGIES
             ]
-            cards=[scorecards.save_scan(entry,rows,reference,error,directory_info) for entry in jobs]
+            cards=[scorecards.save_scan(entry,rows,reference,reference_error,directory_info) for entry in jobs]
             ident=job['id']
         except Exception as exc:
             with _job_lock:

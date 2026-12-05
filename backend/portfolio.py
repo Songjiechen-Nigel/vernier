@@ -9,12 +9,13 @@ from collections import defaultdict
 from contextlib import closing
 
 import market
+import records
+from control_pool import ETFS, STOCKS
 from scorecards import daily_rows
-import math
 from strategy import HORIZONS, STRATEGIES, reward_for, score_factors, signals
 from universe import find
 
-VERSION = 'portfolio-1.2'
+VERSION = 'portfolio-1.3'
 
 def setup(body):
     rows=body.get('universe',[])
@@ -108,6 +109,8 @@ def simulate(tables, dates, previous, groups, params, low_turnover):
     max_dd=0.0
     rotations=0
     max_group_exposure=0.0
+    slip_cost=0.0
+    exposure_sum=0.0
     for i,date in enumerate(dates):
         last_day=i==len(dates)-1
         bars={s:table[0][date] for s,table in tables.items()}
@@ -115,16 +118,17 @@ def simulate(tables, dates, previous, groups, params, low_turnover):
         exited=set()
 
         def sell(symbol,raw_price,reason):
-            nonlocal cash,turnover
+            nonlocal cash,turnover,slip_cost
             p=positions.pop(symbol)
             price=raw_price*(1-slip)
             proceeds=p['qty']*price*(1-fee)
             cash+=proceeds
             turnover+=p['qty']*price
+            slip_cost+=p['qty']*raw_price*slip
             exited.add(symbol)
             trades.append(dict(symbol=symbol,group=groups[symbol],date=date,side='sell',reason=reason,
                                price=price,qty=p['qty'],fee=p['qty']*price*fee,pnl=proceeds-p['cost'],
-                               initial_risk=p['initial_risk']))
+                               initial_risk=p['initial_risk'],held=i-p['index']))
 
         for symbol,p in list(positions.items()):
             opening=bars[symbol]['open']
@@ -182,6 +186,7 @@ def simulate(tables, dates, previous, groups, params, low_turnover):
                 cost=qty*price*(1+fee)
                 cash-=cost
                 turnover+=qty*price
+                slip_cost+=qty*opening*slip
                 exposure[group]+=cost
                 positions[symbol]=dict(qty=qty,cost=cost,stop=stop,target=price+distance*reward_risk if reward_risk else math.inf,
                                        index=i,initial_risk=qty*risk)
@@ -206,11 +211,13 @@ def simulate(tables, dates, previous, groups, params, low_turnover):
             max_group_exposure=max(max_group_exposure,max(group_values.values())/mark)
         peak=max(peak,mark)
         max_dd=max(max_dd,1-mark/peak)
+        exposure_sum+=(mark-cash)/mark if mark>0 else 0
         equity.append(dict(time=date,value=mark,cash=cash,positions=len(positions)))
     return dict(equity=equity,trades=trades,metrics=dict(
         return_pct=100*(cash/capital-1),drawdown_pct=max_dd*100,
         max_group_exposure_pct=100*max_group_exposure,turnover_pct=100*turnover/(sum(p['value'] for p in equity)/len(equity)),
-        rotations=rotations,buys=sum(t['side']=='buy' for t in trades),fees=sum(t['fee'] for t in trades)))
+        rotations=rotations,buys=sum(t['side']=='buy' for t in trades),fees=sum(t['fee'] for t in trades),
+        slippage=slip_cost,exposure_pct=100*exposure_sum/len(dates)))
 
 def run(body):
     groups,crypto,params=setup(body)
@@ -225,23 +232,117 @@ def run(body):
             raise ValueError(s+' · 行情过期或读取异常，请稍后重试')
         data[s]=h
     bars={s:h['bars'] for s,h in data.items()}
+    snapshot_hash=hashlib.sha256(json.dumps(bars,sort_keys=True).encode()).hexdigest()
+    # The same inputs on the same data give the same result: open the saved record instead of storing a copy.
+    sig=records.signature(kind='portfolio',groups=groups,params=params,version=VERSION,snapshot=snapshot_hash)
+    found=records.existing('portfolio_runs',sig)
+    if found:
+        return dict(get_run(found),reused=True)
     tables,dates,previous=prepare({s:bars[s] for s in groups},bars[base],crypto,params)
     reference=daily_rows(bars[base],crypto)
     fee,slip=params['fee_bps']/1e4,params['slippage_bps']/1e4
     benchmark_curve=[dict(time=d,value=params['capital']*reference[d]['close']*(1-slip)*(1-fee)
                           /(reference[dates[0]]['open']*(1+slip)*(1+fee))) for d in dates]
-    item=dict(id=uuid.uuid4().hex[:12],created=time.time(),version=VERSION,params=params,
+    item=dict(id=uuid.uuid4().hex[:12],created=time.time(),version=VERSION,params=params,signature=sig,
               groups=groups,benchmark=base,benchmark_curve=benchmark_curve,start=dates[0],end=dates[-1],
-              sessions=len(dates),sources={s:h['source'] for s,h in data.items()},
-              snapshot_hash=hashlib.sha256(json.dumps(bars,sort_keys=True).encode()).hexdigest(),
+              sessions=len(dates),crypto=crypto,sources={s:h['source'] for s,h in data.items()},
+              snapshot_hash=snapshot_hash,
               results={
                   'topk':simulate(tables,dates,previous,groups,params,False),
                   'limited':simulate(tables,dates,previous,groups,params,True),
               })
+    derive(item)
     with closing(market.db()) as db, db:
         db.execute('INSERT INTO portfolio_runs VALUES(?,?,?)',
                    (item['id'],item['created'],json.dumps(dict(item,snapshot=bars),allow_nan=False)))
     return item
+
+def warnings(groups, params):
+    notes=[]
+    if params['top_k']>=len(groups):
+        notes.append(f"最多同时持仓 {params['top_k']} 只，不少于标的数 {len(groups)}：没有可以轮换的标的，两种调仓的结果会一样。")
+    elif params['replacements']>=params['top_k']:
+        notes.append('每期最多替换等于持仓数：低换手不再限制换仓，两种调仓的结果会很接近。')
+    return notes
+
+def annualized(return_pct, sessions, per_year):
+    """Compound yearly rate; None when the span is under half a year or the account was wiped out."""
+    years=sessions/per_year
+    if years<.5 or return_pct is None or return_pct<=-100:
+        return None
+    return 100*((1+return_pct/100)**(1/years)-1)
+
+def derive(item):
+    """Figures a reader needs to judge a run; older records get them on read (holding days stay unknown)."""
+    params=item['params']
+    per_year=365 if item.get('crypto') or item.get('benchmark')=='BTC-USD' else 252
+    capital=params['capital']
+    for result in item['results'].values():
+        m=result['metrics']
+        equity=result['equity']
+        if m.get('exposure_pct') is None and equity:
+            m['exposure_pct']=100*sum((e['value']-e['cash'])/e['value'] for e in equity if e['value']>0)/len(equity)
+        m['cagr_pct']=annualized(m['return_pct'],item['sessions'],per_year)
+        m['profit']=capital*m['return_pct']/100
+        m['cost_total']=m['fees']+(m.get('slippage') or 0)
+        by={}
+        for t in result['trades']:
+            row=by.setdefault(t['symbol'],dict(symbol=t['symbol'],group=t['group'],buys=0,closed=0,wins=0,pnl=0.0,held=0,held_known=0))
+            if t['side']=='buy':
+                row['buys']+=1
+            else:
+                row['closed']+=1
+                row['wins']+=t['pnl']>0
+                row['pnl']+=t['pnl']
+                if t.get('held') is not None:
+                    row['held']+=t['held'];row['held_known']+=1
+        result['symbols']=sorted(({**{k:v for k,v in r.items() if k not in ('held','held_known')},
+                                   'avg_held':r['held']/r['held_known'] if r['held_known'] else None}
+                                  for r in by.values()),key=lambda r:-r['pnl'])
+    curve=[p for p in item.get('benchmark_curve') or [] if p.get('value')]
+    item['benchmark_metrics']=None
+    if curve:
+        peak,drawdown=0.0,0.0
+        for point in curve:
+            peak=max(peak,point['value']);drawdown=max(drawdown,1-point['value']/peak)
+        ret=100*(curve[-1]['value']/curve[0]['value']-1)
+        item['benchmark_metrics']=dict(return_pct=ret,cagr_pct=annualized(ret,item['sessions'],per_year),
+                                       drawdown_pct=100*drawdown,exposure_pct=100.0)
+    item['warnings']=warnings(item['groups'],params)
+    return item
+
+def group_for(symbol, info):
+    """Default risk group: the fixed pools' sector, so a sector ETF and its stocks share one; else the symbol itself."""
+    if info['asset']=='crypto':
+        return 'Crypto'
+    return STOCKS.get(symbol) or ETFS.get(symbol) or symbol
+
+def suggest(text):
+    out,missing=[],[]
+    for symbol in dict.fromkeys(x for x in str(text).upper().replace('，',',').replace(' ',',').split(',') if x):
+        info=find(symbol)
+        if not info or info.get('review'):
+            missing.append(symbol)
+            continue
+        out.append(dict(symbol=symbol,name=info.get('name',symbol),asset=info['asset'],group=group_for(symbol,info)))
+    return dict(items=out,missing=missing)
+
+def presets():
+    import workspace
+    universe=[x for x in market.UNIVERSE]
+    sets=[dict(id='etf',label='固定 ETF 池',symbols=list(ETFS)),
+          dict(id='watch',label='关注池 · 美股 / ETF',symbols=[x['symbol'] for x in universe if x['asset']!='crypto']),
+          dict(id='crypto',label='关注池 · Crypto',symbols=[x['symbol'] for x in universe if x['asset']=='crypto'])]
+    lists={}
+    for entry in workspace.status()['lists']:
+        lists.setdefault(entry['name'],[]).append(entry['symbol'])
+    sets+=[dict(id='list:'+name,label='候选队列 · '+name,symbols=symbols) for name,symbols in lists.items()]
+    out=[]
+    for item in sets:
+        rows=suggest(','.join(item['symbols'][:20]))['items']
+        if len(rows)>=3:
+            out.append(dict(id=item['id'],label=item['label'],rows=rows,total=len(item['symbols'])))
+    return out
 
 def get_run(ident):
     with closing(market.db()) as db:
@@ -250,9 +351,4 @@ def get_run(ident):
         raise ValueError('组合记录不存在')
     result=json.loads(row[0])
     result.pop('snapshot')
-    return result
-
-def list_runs():
-    with closing(market.db()) as db:
-        rows=db.execute('SELECT payload FROM portfolio_runs ORDER BY created DESC LIMIT 30')
-        return [{k:value[k] for k in ('id','created','groups','start','end')} for value in (json.loads(r[0]) for r in rows)]
+    return derive(result)

@@ -124,14 +124,14 @@ class StrategyTests(unittest.TestCase):
   for r in result['results']:
    self.assertIn(r['checks']['status'],('pass','warn','fail'))
    ids={c['id'] for c in r['checks']['items'] if c['status']!='info'}
-   self.assertEqual(ids,{'sample','expectancy','stress','stability','risk_adjusted'})
+   self.assertEqual(ids,{'sample','expectancy','stress','stability','risk_adjusted','one_trade'})
    self.assertLessEqual({c['id'] for c in r['checks']['items'] if c['status']=='info'},{'alpha','cost'})
    self.assertEqual([x['multiple'] for x in r['costs']['steps']],list(s.COST_STEPS))
    self.assertEqual(r['costs']['steps'][2]['avg_r'],r['stress']['avg_r'])
    self.assertTrue(math.isfinite(r['stress']['return_pct']))
    if r['test']['trades']<10:self.assertEqual(r['checks']['status'],'fail')
  def test_stress_check_requires_r_margin(self):
-  base={'trades':40,'expectancy':5.0,'avg_r':.2,'return_pct':1.0}
+  base={'trades':40,'expectancy':5.0,'avg_r':.2,'avg_r_without_best':.1,'return_pct':1.0}
   folds=[{'trades':10,'return_pct':.5}]*3
   full={'return_pct':2.0,'max_drawdown_pct':1.0,'benchmark_return_pct':1.0,'benchmark_max_drawdown_pct':5.0}
   def verdict(r,ret=.5,n=40):
@@ -268,6 +268,17 @@ class ConfidenceAndCostTests(unittest.TestCase):
   self.assertEqual(cost['status'],'info');self.assertIn('30 bps',cost['detail'])
   self.assertEqual((with_cost['status'],with_cost['passed'],with_cost['total']),(without['status'],without['passed'],without['total']))
   self.assertIn('95% 区间 -0.10 ~ +0.50 R',next(c for c in with_cost['items'] if c['id']=='expectancy')['detail'])
+ def test_an_unproven_edge_or_a_single_lucky_trade_is_not_a_pass(self):
+  folds=[{'trades':10,'return_pct':.5}]*3
+  full={'return_pct':2.0,'max_drawdown_pct':1.0,'benchmark_return_pct':1.0,'benchmark_max_drawdown_pct':5.0}
+  def states(**kw):
+   test={'trades':40,'expectancy':5.0,'avg_r':.2,'avg_r_interval':[.05,.35],'avg_r_without_best':.1,'return_pct':1.0,**kw}
+   out=s.health_checks(test,test,folds,full);by={c['id']:c['status'] for c in out['items']}
+   return by['expectancy'],by['one_trade'],out['status']
+  self.assertEqual(states(),('pass','pass','pass'))
+  self.assertEqual(states(avg_r_interval=[-.1,.5]),('warn','pass','warn'))
+  self.assertEqual(states(avg_r_without_best=-.02),('pass','warn','warn'))
+  self.assertEqual(states(expectancy=-1),('fail','pass','fail'))
  def test_more_friction_lowers_holdout_r_in_a_real_run(self):
   b=[dict(x,time=1600000000+86400*i) for i,x in enumerate(bars(700))]
   for row in s.compare(b,'medium')['results']:

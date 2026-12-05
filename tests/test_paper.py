@@ -45,6 +45,7 @@ class PaperTests(unittest.TestCase):
         for stamp in (at('2026-11-27', 14), at('2026-11-30', 10), None):
             plan = dict(created=stamp.timestamp() if stamp else None, entries=[], exits=[])
             paper.step(acc, book, '2026-11-30', '2026-11-27', plan)
+        self.assertEqual([row['audit']['complete'] for row in acc['log']], [True, False, False])
         self.assertEqual([row['plan_before_open'] for row in acc['log']], [True, False, None])
 
     def setUp(self):
@@ -69,7 +70,7 @@ class PaperTests(unittest.TestCase):
         return acc['id']
 
     def advance(self, ident, pool, now, data):
-        loader = lambda _pool, target: ({k: upto(v, target.isoformat()) for k, v in data.items()}, {})
+        loader = lambda _pool, target, fresh=(): ({k: upto(v, target.isoformat()) for k, v in data.items()}, {})
         with patch.object(paper, 'POOLS', pool):
             return paper.advance(ident, now, loader)
 
@@ -234,6 +235,15 @@ class PaperTests(unittest.TestCase):
         paper.delete(ident)
         with self.assertRaises(ValueError):
             paper.load(ident)
+        self.assertEqual(paper.list_accounts()['removed'], [])         # it never traded a session
+        ident = paper.create({}, now=at('2026-04-01', 18), start=False)['id']
+        acc = paper.load(ident)
+        acc['equity'] = [dict(date='2026-04-01', equity=5000, cash=5000, gross=0),
+                         dict(date='2026-04-02', equity=4500, cash=4500, gross=0)]
+        paper.save(acc)
+        paper.delete(ident)
+        kept = paper.list_accounts()['removed']
+        self.assertEqual([(x['sessions'], round(x['return_pct'], 6)) for x in kept], [(1, -10)])
 
     def test_equal_risk_redistributes_after_sector_cap_without_using_symbol_order(self):
         def candidate(symbol, group, rate):
@@ -326,6 +336,39 @@ class PaperTests(unittest.TestCase):
             self.assertNotIn('BBB', day['buys'], ident)
         self.assertEqual([x['code'] for x in got[pair[0]]['log'][0]['skipped'] if x['symbol'] == 'BBB'], ['pair_missing'])
         self.assertEqual(got[pair[1]]['equity'][-1]['plan_missing'], ['BBB'])
+
+    def test_tag_drawdown_includes_open_pnl_and_ignores_legacy_trades(self):
+        tag={'2':True,'3':False}
+        acc=dict(trades=[dict(side='buy',date='a',macd_bottom=tag),dict(side='sell',date='c',pnl=-5,macd_bottom=tag),
+                         dict(side='buy',date='a')],equity=[dict(date=day,tag_marks=dict(floating=mark,gaps=[]))
+                         for day,mark in [('a',{'ordinary':4}),('b',{'ordinary':-8}),('c',{})]])
+        row=paper.tag_results(acc)[1]
+        self.assertEqual((row['opened'],row['dates'],row['avg_pnl'],row['drawdown']), (1,1,-5,12))
+        acc['equity'][1]['tag_marks']['gaps']=['ordinary']
+        self.assertIsNone(paper.tag_results(acc)[1]['drawdown'])
+
+    def test_execution_audit_missing_holding_and_idempotent_close(self):
+        pools = {'stock': {'AAA':'测试'}}
+        full = {'SPY':series(9),'AAA':series()}
+        def observe(book,symbol,day):
+            b=book.bar(symbol,day)
+            return b and dict(enter=day=='2026-11-27',exit=False,atr=100,score=88,close=b['close'])
+        first=at('2026-11-27',18)
+        ident=self.account(pools,{},first,full)
+        with patch.object(paper.Book,'observe',observe):
+            for day in ('2026-11-27','2026-11-30','2026-12-01'):
+                now=at(day,18)
+                market_data=full if day!='2026-12-01' else {'SPY':full['SPY']}
+                with patch.object(paper.time,'time',return_value=now.timestamp()):
+                    acc=self.advance(ident,pools,now,market_data)
+                    again=self.advance(ident,pools,now,market_data)
+                    self.assertEqual((acc['cash'],acc['trades'],acc['equity']),(again['cash'],again['trades'],again['equity']))
+            self.assertTrue(acc['equity'][-2]['audit']['complete'])
+            audit=acc['equity'][-1]['audit']
+            self.assertEqual(audit['missing_holdings'],['AAA'])
+            self.assertTrue(audit['cash_ok'])
+            self.assertFalse(audit['execution_ok'])
+            self.assertFalse(audit['complete'])
 
     def test_plan_with_missing_bars_is_rebuilt_before_the_open(self):
         pool = {'stock': {'AAA': '测试', 'BBB': '测试'}}

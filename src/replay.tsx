@@ -3,7 +3,7 @@ import {Activity, Clock, FlaskConical, Layers, Play} from 'lucide-react';
 import type {DataHook, Payload} from './research';
 
 const NAMES: Record<string,string> = {chan:'分型回踩',trend:'双均线',breakout:'20 周期突破',macd_zero:'MACD 零轴下金叉'};
-const TASKS: Record<string,string> = {'fixed-stock':'固定股票池','fixed-etf':'固定 ETF 池',hot:'热门池'};
+const TASKS: Record<string,string> = {'fixed-stock':'固定股票池','fixed-etf':'固定 ETF 池',hot:'热门池',crypto30:'Crypto Top 30','rotation-stock':'股票轮转','rotation-etf':'ETF 轮转'};
 const STATES: Record<string,string> = {queued:'采集中',complete:'已归档',retry:'等待重试'};
 const RESEARCH_STATUS: Record<string,string> = {
   forward:'考虑前向验证',small_sample:'样本偏少',unstable:'分段或成本检验未通过',no_stable_gain:'未见稳定增益',
@@ -103,31 +103,24 @@ function SwingResearch({snapshot,request}:{snapshot:string;request:(path:string,
   </section>;
 }
 
-export function ReplayLab({useData,request}:{useData:DataHook;request:(path:string,body?:Payload)=>Promise<any>}) {
-  const [ident,setIdent]=useState('');
-  const [group,setGroup]=useState('stock');
-  const [window,setWindow]=useState(10);
-  const [period,setPeriod]=useState('holdout');
-  const [busy,setBusy]=useState(false);
-  const [error,setError]=useState('');
+/** Nightly collection that archives each pool's ranking; the scorecards are built from it. */
+export function DailyCollection({useData,request}:{useData:DataHook;request:(path:string,body?:Payload)=>Promise<any>}) {
   const daily=useData('/research/daily',5000);
-  const replay=useData('/research/replay'+(ident?'?id='+ident:''),3500);
-  const report=replay.data?.report;
-  const job=replay.data?.job;
-  const active=job?.state==='running';
   const scan=daily.data?.scan;
   const scanning=scan?.state==='running'||scan?.state==='stopping';
 
-  async function start() {
-    setBusy(true);setError('');
-    try {await request('/research/replay',{});setIdent('');replay.refresh();}
-    catch(ex) {setError(ex instanceof Error?ex.message:'无法启动历史回放');}
-    finally {setBusy(false);}
+  const [retrying,setRetrying]=useState('');
+  const [retryMessage,setRetryMessage]=useState('');
+  async function retrySymbol(symbol:string){
+    setRetrying(symbol);setRetryMessage('');
+    try {
+      const h=await request('/history?'+new URLSearchParams({symbol,horizon:'medium'}));
+      setRetryMessage(symbol+' · '+(h.error??(h.stale?'最新日线仍未到齐':'已刷新雷达，原归档保留')));
+    } catch(err){setRetryMessage(err instanceof Error?err.message:'重试失败');}
+    finally{setRetrying('');}
   }
-
-  return <div className="evaluation-layout">
-    <section className="panel">
-      <div className="panel-title"><h2><Clock size={17}/>收盘采集</h2><span className="subtle">{daily.data?.day??'等待收盘窗口'}</span></div>
+  return <section className="panel">
+      <div className="panel-title"><h2><Clock size={17}/>收盘采集</h2><span className="subtle">{daily.data?.day??'等待收盘窗口'} · 下面的成绩单来自这里</span></div>
       <div className="evaluation-body">
         <div className="evidence-cards">{Object.entries(TASKS).map(([id,label])=>{
           const task=daily.data?.tasks?.[id];
@@ -136,11 +129,15 @@ export function ReplayLab({useData,request}:{useData:DataHook;request:(path:stri
               {task?.state==='retry'&&task.attempts>=3?'本轮重试已用完':STATES[task?.state]??'等待'}
               {task?.ready!=null&&' · '+task.ready+'/'+task.total}
             </b>
+            {id==='crypto30'&&<small>{daily.data?.crypto_day} UTC 收盘日</small>}
             {task?.message&&<small>{task.message}</small>}
+            {task?.failed&&Object.keys(task.failed).length>0&&<details><summary>{Object.keys(task.failed).length} 只待补数</summary>
+              {Object.entries(task.failed).map(([symbol,why])=><div key={symbol}>{symbol} · {String(why)} <button className="button ghost" disabled={!!retrying||scanning} onClick={()=>retrySymbol(symbol)}>重试</button></div>)}</details>}
           </div>;
         })}</div>
         {scanning&&scan.daily&&<p><Activity size={15}/> {scan.daily} · {scan.done}/{scan.total} · {scan.current??'准备中'}</p>}
-        <p className="fineprint">在服务运行时，按常规收盘后 45 分钟采集；半日市也按实际收盘时间。数据到齐后保存三套规则的成绩单，并补上已到期收益。下次开盘前可补采最近一日。</p>
+        <p className="fineprint">在服务运行时，按常规收盘后 45 分钟采集；半日市也按实际收盘时间。股票轮转每晚最多 60 只，ETF 最多 30 只。Crypto 按 UTC 日切，周末也采集。下次开盘前可补采最近一日。每个池每晚给每个排名规则各存一份成绩单。</p>
+        {retryMessage&&<p role="status">{retryMessage}</p>}
         {daily.error&&<p className="red">{daily.error}</p>}
         {daily.data?.pools&&<details className="pool-members"><summary><Layers size={14}/>固定名单 · {daily.data.control_version}</summary>
           {Object.entries(daily.data.pools).map(([key,pool])=>
@@ -149,7 +146,33 @@ export function ReplayLab({useData,request}:{useData:DataHook;request:(path:stri
             </p>)}
         </details>}
       </div>
-    </section>
+    </section>;
+}
+
+/** Fixed-pool replay: three ranking rules on the control pool, with the strategy-notes screen run on its snapshot. */
+export function FixedPoolReplay({useData,request}:{useData:DataHook;request:(path:string,body?:Payload)=>Promise<any>}) {
+  const [ident,setIdent]=useState('');
+  const [group,setGroup]=useState('stock');
+  const [window,setWindow]=useState(10);
+  const [period,setPeriod]=useState('holdout');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const daily=useData('/research/daily',15000);
+  const replay=useData('/research/replay'+(ident?'?id='+ident:''),3500);
+  const report=replay.data?.report;
+  const job=replay.data?.job;
+  const active=job?.state==='running';
+  const scan=daily.data?.scan;
+  const scanning=scan?.state==='running'||scan?.state==='stopping';
+  const age=report?.created?Math.floor((Date.now()/1000-report.created)/86400):null;
+  async function start() {
+    setBusy(true);setError('');
+    try {await request('/research/replay',{});setIdent('');replay.refresh();}
+    catch(ex) {setError(ex instanceof Error?ex.message:'无法启动历史回放');}
+    finally {setBusy(false);}
+  }
+
+  return <div className="evaluation-layout">
     <section className="panel">
       <div className="panel-title"><h2><FlaskConical size={17}/>固定池历史回放</h2>
         <button className="button primary" disabled={busy||active||scanning} onClick={start}><Play size={15}/>
@@ -167,6 +190,7 @@ export function ReplayLab({useData,request}:{useData:DataHook;request:(path:stri
           {replay.data.runs.map((run:Payload)=><option key={run.id} value={run.id}>{date(run.created)} ET · {run.id}</option>)}
         </select></label>}
         {report&&<p className="fineprint">{report.first} 至 {report.last} · 留出起点 {report.cutoff} · 股票 {report.coverage.stock}/60 · ETF {report.coverage.etf}/15 · 快照 {report.snapshot_hash.slice(0,12)}</p>}
+        {age!=null&&age>=7&&!active&&<div className="notice"><span>这份回放是 {age} 天前跑的，数据只到 {report.last}。要看最新数据，点「运行三套规则」重跑。</span></div>}
         {report&&Object.keys(report.issues).length>0&&<details><summary>数据来源提示</summary><ul>
           {Object.entries(report.issues).map(([symbol,message])=><li key={symbol}>{symbol} · {String(message)}</li>)}
         </ul></details>}
@@ -196,7 +220,7 @@ export function ReplayLab({useData,request}:{useData:DataHook;request:(path:stri
               <td>{point.spread==null?'—':fmt(point.spread)+' pp'}</td><td>{point.excess==null?'—':fmt(point.excess)+' pp'}</td></tr>;
           })}</tbody>
         </table></div>
-        <div className="panel-foot">同一天至少覆盖固定池 80%，且有 10 个有效标的。高低组比较使用未扣成本的价格收益。收益窗口会重叠。</div>
+        <div className="panel-foot">同一天至少覆盖固定池 80%，且有 10 个有效标的。高低组比较使用未扣成本的价格收益。收益窗口会重叠。分数能不能排序，以因子实验室的检验为准（样本更大，门槛随尝试次数提高）。</div>
       </section>
       <section className="panel">
         <div className="panel-title"><h2>留出期组合对照 · {group==='stock'?'股票':'ETF'}</h2></div>

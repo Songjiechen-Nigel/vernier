@@ -2,7 +2,8 @@ import {useEffect,useState} from 'react';
 import {ArrowUpRight, Bell, Bookmark, Search, X} from 'lucide-react';
 import type {DataHook,Payload} from './research';
 
-const STAGES:Record<string,string>={confirmed:'收盘已确认',watch:'待突破',wait:'等待形态',market_wait:'大盘等待',incomplete:'资料不足'};
+const STAGES:Record<string,string>={confirmed:'收盘已确认',watch:'待突破',wait:'等待形态',market_wait:'大盘等待',incomplete:'资料不足',
+  radar_ready:'雷达 · 条件成立',radar_wait:'雷达 · 条件未成立',radar_stale:'雷达 · 行情过期',radar_missing:'雷达还没扫到'};
 const usd=(v:number|null|undefined)=>v==null?'—':'$'+v.toFixed(2);
 
 export function SymbolSearch({useData,open,close}:{useData:DataHook;open:(row:Payload)=>void;close:()=>void}) {
@@ -55,24 +56,26 @@ export function CandidateQueue({feed,request,open}:{feed:ReturnType<DataHook>;re
           <option value="">全部列表</option>{names.map(x=><option key={x}>{x}</option>)}
         </select>
         <form className="queue-add" onSubmit={e=>{e.preventDefault();edit('add',symbol,name);}}>
-          <input aria-label="候选股票代码" placeholder="固定池股票代码" value={symbol} onChange={e=>setSymbol(e.target.value)}/>
+          <input aria-label="候选股票代码" placeholder="美股或 ETF 代码" value={symbol} onChange={e=>setSymbol(e.target.value)}/>
           <input aria-label="观察列表名称" maxLength={32} value={name} onChange={e=>setName(e.target.value)}/>
           <button type="submit" className="button primary" disabled={busy||!symbol.trim()||!name.trim()}>加入列表</button>
         </form>
       </div>
       {(error||feed.error)&&<div className="notice error" role="alert">{error||feed.error}</div>}
-      <div className="table-wrap"><table><thead><tr><th>股票</th><th>列表</th><th>收盘快照</th><th>状态</th><th>波段综合</th><th>触发价</th><th>初始止损</th><th/></tr></thead>
+      <div className="table-wrap"><table><thead><tr><th>股票</th><th>列表</th><th>收盘快照</th><th>状态</th><th>分数</th><th>触发价</th><th>初始止损</th><th/></tr></thead>
         <tbody>{chosen.map((entry:Payload)=>{
           const row=observations[entry.symbol];
           return <tr key={entry.name+'|'+entry.symbol}>
             <td><button className="selection-symbol" onClick={()=>open({symbol:entry.symbol,name:entry.symbol,asset:'stock'})}>{entry.symbol}</button></td>
-            <td>{entry.name}</td><td>{row?.date??'等待快照'}</td><td>{STAGES[row?.state]??'等待更新'}</td><td>{row?.score?.toFixed(1)??'—'}</td>
+            <td>{entry.name}</td><td>{row?.date??'等待快照'}</td><td>{STAGES[row?.state]??'等待更新'}</td>
+            <td>{row?.score==null?'—':row.source==='radar'?row.score:row.score.toFixed(1)}<small>{row?.source==='radar'?'雷达机会分':'波段综合'}</small></td>
             <td>{usd(row?.plan?.trigger)}</td><td>{usd(row?.plan?.stop)}</td>
             <td><button className="icon-button" aria-label={'移出 '+entry.symbol+' '+entry.name} disabled={busy} onClick={()=>edit('remove',entry.symbol,entry.name)}><X size={15}/></button></td>
           </tr>;
         })}</tbody></table>
-        {!chosen.length&&<p className="panel-foot">在基本面选股中收藏，或输入固定池股票代码。</p>}
+        {!chosen.length&&<p className="panel-foot">在基本面选股或机会雷达里收藏，或直接输入美股、ETF 代码。</p>}
       </div>
+      <div className="panel-foot">固定池 60 只用基本面选股的收盘快照（波段综合、触发价、止损），并生成收盘提醒；其他标的显示机会雷达最近一次日线评分（中期双均线），不生成收盘提醒。雷达机会分在因子实验室没有通过排序检验，波段综合没有检验过，都只作观察记录。</div>
     </section>
     <section className="panel"><div className="panel-title"><h2><Bell size={17}/>收盘提醒</h2></div>
       <div className="evaluation-body">

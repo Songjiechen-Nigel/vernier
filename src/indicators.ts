@@ -1,3 +1,5 @@
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+// If a copy of the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // Chart studies ported from piecioshka/tradingview-pine-scripts (MPL-2.0). Mirrors backend/indicators.py
 // line for line so the chart shows exactly what research backtests; tests/test_indicators.py runs both.
 // Every series is causal and null during warm-up.

@@ -100,7 +100,7 @@ export function SelectionLab({useData,request,open}:{useData:DataHook;request:(p
         </select>
       </div>
       <div className="panel-foot">{Object.entries(config?.weights??{}).filter(([,w])=>w!==0)
-        .map(([key,weight])=>`${FACTORS[key]} ${weight}%`).join(' ＋ ')}。估值、ROE 和成长按行业分位，强弱按对齐的 20 日相对 SPY 表现排名。</div>
+        .map(([key,weight])=>`${FACTORS[key]} ${weight}%`).join(' ＋ ')}。估值、ROE 和成长按行业分位，强弱按对齐的 20 日相对 SPY 表现排名。<b className="amber"> 这套权重是人为设定的，没有检验过能不能给股票排序；</b>想检验，可以把其中的单项写成因子放进因子实验室。</div>
       {selected&&<div className="evaluation-body selection-detail">
         <div className="selection-detail-heading"><div><h3>{selected.symbol} · {selected.name}</h3>
           <span className={'pill '+selected.entryStage.tone}>{selected.entryStage.tag}</span></div>

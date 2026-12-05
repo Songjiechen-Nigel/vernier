@@ -2,7 +2,7 @@ import {useEffect, useRef, useState} from 'react';
 import {createChart, LineSeries} from 'lightweight-charts';
 import {LoaderCircle, Play, Plus, RefreshCw, Square, Trash2, TriangleAlert, Wallet, X} from 'lucide-react';
 import type {DataHook, Payload} from './research';
-import {chartOptions, palette} from './theme';
+import {palette, resultChartOptions} from './theme';
 
 type Request = (path:string, body?:Payload)=>Promise<any>;
 const money=(v?:number|null,d=2)=>v==null||!Number.isFinite(v)?'—':(v<0?'-$':'$')+Math.abs(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
@@ -27,7 +27,7 @@ function EquityChart({curve}:{curve:Payload[]}) {
   const ref=useRef<HTMLDivElement>(null);
   useEffect(()=>{
     if(!ref.current||curve.length<2)return;
-    const chart=createChart(ref.current,chartOptions());
+    const chart=createChart(ref.current,resultChartOptions());
     chart.addSeries(LineSeries,{color:palette.amber,lineWidth:2,priceLineVisible:false})
       .setData(curve.map(p=>({time:p.date,value:p.equity})));
     chart.addSeries(LineSeries,{color:palette.steel,lineWidth:2,lineStyle:2,priceLineVisible:false})
@@ -97,8 +97,8 @@ function CreateForm({config,request,created,close}:{config:Payload;request:Reque
   </section>;
 }
 
-function AccountList({rows,selected,pick}:{rows:Payload[];selected:string;pick:(id:string)=>void}) {
-  if(!rows.length)return null;
+function AccountList({rows,removed,selected,pick}:{rows:Payload[];removed:Payload[];selected:string;pick:(id:string)=>void}) {
+  if(!rows.length&&!removed.length)return null;
   return <section className="panel">
     <div className="panel-title"><h2>我的模拟盘</h2><small>{rows.length} 个</small></div>
     <div className="paper-list">{rows.map(r=><button key={r.id} className={r.id===selected?'active':''} aria-pressed={r.id===selected} onClick={()=>pick(r.id)}>
@@ -107,6 +107,8 @@ function AccountList({rows,selected,pick}:{rows:Payload[];selected:string;pick:(
         <small>{r.status==='active'?'运行中':'已停止'} · 开户 {r.anchor}</small></span>
       <span className={tone(r.summary.return_pct)}>{money(r.summary.equity)}<small>{pct(r.summary.return_pct)}</small></span>
     </button>)}</div>
+    {removed.length>0&&<details className="panel-foot"><summary>已删除 {removed.length} 个（结果保留，避免只剩赚钱的）</summary>
+      {removed.map((r,i)=><div key={i}>{r.name} · {r.anchor} 至 {r.through} · {pct(r.return_pct)}（SPY {pct(r.benchmark_return_pct)}）</div>)}</details>}
   </section>;
 }
 
@@ -134,11 +136,17 @@ function ForwardComparisons({data,request,pick,refresh}:{data:Payload;request:Re
             {m.status!=='active'&&<small>已停止</small>}</>:<span className="subtle">{strategy(c[role])}</span>;
         };
         const count=Object.keys(c.members).length;
+        const a=c.members.candidate, b=c.members.baseline;
+        const same=count===2&&a?.metrics&&b?.metrics&&a.metrics.return_pct===b.metrics.return_pct
+          &&a.metrics.max_drawdown_pct===b.metrics.max_drawdown_pct&&a.closed===b.closed;
         return <tr key={c.id}><td><b>{c.name}</b></td>
           <td><span className="paper-compare-label" aria-hidden="true">候选</span>{member('candidate')}</td>
           <td><span className="paper-compare-label" aria-hidden="true">基线</span>{member('baseline')}</td><td>
           {count===0?'尚未启动':count<2?'对照账户缺失':c.matched_days?`${c.matched_days} 个配对冻结日`:c.next_ready?'等待首日收盘记账':'等待双方冻结计划'}
+          {count===2&&<small>完整核验 {c.verified_days??0} / 10 日 · 持仓行情齐全 {c.holdings_days??0} 日 · 模拟成交可核验 {c.execution_days??0} 日</small>}
+          {c.unaudited_days>0&&<small>旧账本未记录核验字段 {c.unaudited_days} 日</small>}
           {c.next_ready&&<small>{c.next_ready} 开盘 · 双方已冻结</small>}
+          {same&&<small className="amber">两侧到目前为止结果完全相同，还看不出差别</small>}
           {count===2&&c.through&&<small>共同记账至 {c.through}{c.skipped_days?` · 跳过规则买卖 ${c.skipped_days} 天`:''}</small>}
         </td></tr>;
       })}</tbody></table></div>
@@ -147,8 +155,7 @@ function ForwardComparisons({data,request,pick,refresh}:{data:Payload;request:Re
   </section>;
 }
 
-function OrderPreview({id,useData,opened}:{id:string;useData:DataHook;opened:boolean}) {
-  const feed=useData(`/paper/${id}/orders`,30000);
+function OrderPreview({feed,opened}:{feed:Payload;opened:boolean}) {
   const d=feed.data;
   if(!d)return feed.error?<section className="panel"><div className="evaluation-body fineprint">订单预演读取失败：{feed.error}</div></section>:null;
   if(!d.session)return null;
@@ -187,11 +194,12 @@ function Constraints({reasons}:{reasons?:Payload}) {
 
 function Account({id,useData,request,removed}:{id:string;useData:DataHook;request:Request;removed:()=>void}) {
   const feed=useData('/paper/'+id,10000);
+  const orders=useData(`/paper/${id}/orders`,30000);
   const [busy,setBusy]=useState('');
   const [error,setError]=useState('');
   const acc=feed.data;
   async function act(action:string) {
-    if(action==='delete'&&!window.confirm('删除这个模拟盘的全部记录？删除后无法恢复。'))return;
+    if(action==='delete'&&!window.confirm('删除这个模拟盘的持仓和成交记录？删除后无法恢复，只保留一行最终收益。'))return;
     if(action==='stop'&&!window.confirm('停止后不再处理新的交易日，也不能重新开启。确定停止？'))return;
     setBusy(action);setError('');
     try {
@@ -206,6 +214,15 @@ function Account({id,useData,request,removed}:{id:string;useData:DataHook;reques
   const positions=Object.values(acc.positions||{}) as Payload[];
   const cap=pending?.leverage??acc.equity?.at(-1)?.leverage??p.leverage;
   const env=pending?.env;
+  // The order preview sizes the same plan against today's limits; show its verdict on the plan row so the two never disagree.
+  const preview=orders.data&&pending&&orders.data.asof===pending.asof?orders.data:null;
+  const held=(symbol:string)=>{
+    if(!preview)return null;
+    const skip=preview.skipped?.find((x:Payload)=>x.symbol===symbol);
+    if(skip)return skip.why as string;
+    const row=preview.rows?.find((x:Payload)=>x.symbol===symbol&&x.side==='buy'&&x.verdict!=='PASS');
+    return row?'下单前风控拦截：'+row.blocks.map((b:Payload)=>b.label).join('、'):null;
+  };
   const planBlocked=!!(p.forward_only&&pending&&(!acc.next_open||!pending.created||pending.created>=acc.next_open.at));
   // Between that open and the close the plan is already being filled at the open price; it is settled ~45 min after the close.
   const opened=!!(pending&&acc.next_open&&Date.now()/1000>=acc.next_open.at);
@@ -241,6 +258,7 @@ function Account({id,useData,request,removed}:{id:string;useData:DataHook;reques
           <span>开户基准日 <b>{acc.anchor}</b></span><span>已处理到 <b>{acc.last_processed}</b></span>
           <span>上次更新 <b>{local(acc.updated)}</b></span>
         </div>
+        {!!acc.log[0]?.audit?.missing_holdings?.length&&<p className="amber" role="status">{acc.log[0].date} 净值含沿用的收盘价 · 止损未核验 {acc.log[0].audit.missing_holdings.join('、')}</p>}
         <div className="paper-actions">
           <button className="button ghost" disabled={!!busy||acc.updating||acc.status!=='active'} onClick={()=>act('refresh')}>
             {busy==='refresh'||acc.updating?<LoaderCircle size={15} className="spin"/>:<RefreshCw size={15}/>} 立即更新</button>
@@ -291,17 +309,17 @@ function Account({id,useData,request,removed}:{id:string;useData:DataHook;reques
           <tbody>
             {pending.exits.map((x:Payload)=><tr key={'x'+x.symbol}><td><b>{x.symbol}</b></td><td className="red">卖出</td><td>—</td><td>—</td><td>{span(x.range)}</td>
               <td>{x.reason==='time'?'持有期满（40 个交易日）':'收盘触发离场信号'}，开盘卖出</td></tr>)}
-            {pending.entries.map((x:Payload,i:number)=><tr key={'e'+x.symbol}><td><b>{x.symbol}</b><small>{x.group}</small></td>
-              <td className="green">买入</td><td>{x.score}</td>
+            {pending.entries.map((x:Payload,i:number)=>{const why=held(x.symbol);return <tr key={'e'+x.symbol} className={why?'dim-row':''}><td><b>{x.symbol}</b><small>{x.group}</small></td>
+              <td className={why?'amber':'green'}>{why?'信号买入 · 预演不买':'买入'}</td><td>{x.score}</td>
               <td>{x.close?num(100*Math.max(x.atr*2.2,x.close*.015)/x.close,1)+'%':'—'}</td><td>{span(x.range)}</td>
-              <td>{i===0?(equalRisk?'开盘按同日等风险分配；':'按机会分先后成交；'):''}受可用资金与风险额度约束</td></tr>)}
+              <td>{why?<>订单预演：{why}。开盘时额度若有变化，仍以实际记账为准</>:<>{i===0?(equalRisk?'开盘按同日等风险分配；':'按机会分先后成交；'):''}受可用资金与风险额度约束</>}</td></tr>;})}
             {!pending.exits.length&&!pending.entries.length&&<tr><td colSpan={6}>这个收盘没有新的买入或卖出信号。止损仍按持仓表里的价位检查。</td></tr>}
           </tbody></table></div>
         {pending.missing?.length>0&&<div className="panel-foot">缺少行情、未参与这一轮：{pending.missing.join('、')}</div>}
       </>:<div className="evaluation-body fineprint">开户基准日收盘数据稳定后（收盘后约 45 分钟）生成第一批计划。</div>}
     </section>
 
-    <OrderPreview id={id} useData={useData} opened={opened}/>
+    <OrderPreview feed={orders} opened={opened}/>
 
     <section className="panel">
       <div className="panel-title"><h2>持仓</h2><small>{positions.length} 个 · 估值用最近收盘</small></div>
@@ -320,19 +338,27 @@ function Account({id,useData,request,removed}:{id:string;useData:DataHook;reques
       <div className="panel-title"><h2>成交记录</h2><small>最近 30 笔 · 共 {acc.trades.length} 笔</small></div>
       {acc.trades.length?<div className="table-wrap"><table><thead><tr><th>日期</th><th>标的</th><th>操作</th><th>成交价</th><th>数量</th><th>净盈亏</th><th>R</th></tr></thead>
         <tbody>{[...acc.trades].slice(-30).reverse().map((t:Payload,i:number)=><tr key={i}>
-          <td>{t.date}</td><td><b>{t.symbol}</b><small>{t.group}</small></td>
+          <td>{t.date}</td><td><b>{t.symbol}</b><small>{t.group}</small>{t.macd_bottom&&<small>{t.macd_bottom['3']?'三重底背离':t.macd_bottom['2']?'普通底背离':'无底背离'} · 入场分 {t.score}</small>}</td>
           <td className={t.side==='buy'?'green':''}>{t.side==='buy'?'开盘买入':reasons[t.reason]||t.reason}{t.side==='buy'&&t.limit&&<small title="这笔的股数被哪个上限卡住">{acc.limit_labels?.[t.limit]??t.limit}定股数</small>}</td>
           <td>{money(t.price)}</td><td>{num(t.qty,4)}</td><td className={tone(t.pnl)}>{t.pnl==null?'—':signedMoney(t.pnl)}</td>
           <td>{t.r==null?'—':(t.r>0?'+':'')+t.r.toFixed(2)}</td></tr>)}</tbody></table></div>
         :<div className="evaluation-body fineprint">还没有成交。</div>}
     </section>
 
+    {acc.tag_results&&<section className="panel">
+      <div className="panel-title"><h2>按入场底背离复盘</h2></div>
+      <div className="table-wrap"><table><thead><tr><th>标签</th><th>入场笔数 / 日期数</th><th>平仓笔数</th><th>平均净盈亏</th><th>组内最大回撤金额</th></tr></thead>
+        <tbody>{acc.tag_results.map((r:Payload)=><tr key={r.group}><td>{r.group==='none'?'无底背离':r.group==='ordinary'?'普通底背离':'三重底背离'}</td>
+          <td>{r.opened} / {r.dates}</td><td>{r.closed}</td><td>{signedMoney(r.avg_pnl)}</td><td>{r.missing_marks?'持仓缺线':money(r.drawdown)}</td></tr>)}</tbody></table></div>
+      <div className="panel-foot">使用该账户的实际模拟仓位、退出和双边成本。回撤按各组已实现与未实现盈亏逐日计算，金额受仓位和入场次数影响。只统计建仓时已有标签的交易。</div>
+    </section>}
+
     <section className="panel">
       <div className="panel-title"><h2>每日处理日志</h2><small>最近 60 个交易日</small></div>
       {acc.log.length?<div className="table-wrap"><table><thead><tr><th>交易日</th><th>计划时点</th><th>收盘记账时间</th><th>买入</th><th>卖出</th><th>未成交 / 备注</th></tr></thead>
-        <tbody>{acc.log.map((l:Payload)=><tr key={l.date}><td>{l.date}</td><td title={l.plan_created_at?local(l.plan_created_at):undefined}>{l.plan_before_open===true?'开盘前已冻结':l.plan_before_open===false?'事后补算':'未留时间记录'}</td><td>{local(l.processed_at)}</td>
+        <tbody>{acc.log.map((l:Payload)=><tr key={l.date}><td>{l.date}<small>{!l.audit?'历史未核验':l.audit.complete?'完整核验':'未完整核验'}</small></td><td title={l.plan_created_at?local(l.plan_created_at):undefined}>{l.plan_before_open===true?'开盘前已冻结':l.plan_before_open===false?'事后补算':'未留时间记录'}</td><td>{local(l.processed_at)}</td>
           <td>{l.buys.join('、')||'—'}</td><td>{l.sells.join('、')||'—'}</td>
-          <td>{[...l.skipped.map((x:Payload)=>`${x.symbol} ${x.why}`),...l.notes].join('；')||'—'}</td></tr>)}</tbody></table></div>
+          <td>{[...l.skipped.map((x:Payload)=>`${x.symbol} ${x.why}`),...l.notes,...(l.audit?.cash_ok===false?['现金对账差异']:[]),...(l.audit?.missing_plan?.length?['计划缺 '+l.audit.missing_plan.join('、')]:[])].join('；')||'—'}</td></tr>)}</tbody></table></div>
         :<div className="evaluation-body fineprint">还没有处理过交易日。</div>}
       <div className="panel-foot">规则 {acc.strategy_name} · 中期日线 · 单笔风险 {p.risk_pct}% · 单仓上限 {p.position_cap}% · 总敞口上限 {p.leverage_mode==='regime'?`按市场环境 50% / 100% / ${p.leverage*100}%`:p.leverage*100+'%'}{p.leverage>1?` · 借入资金按年利率 ${p.margin_rate}% 按日计息`:''} · 手续费 {p.fee_bps} bps + 滑点 {p.slippage_bps} bps / 边。止损风险为估计值，遇跳空时实际亏损可能更高。风险上限约束开盘新仓，收盘敞口可随价格变化。固定池取自当前成分。</div>
     </section>
@@ -354,7 +380,7 @@ export function PaperLab({useData,request}:{useData:DataHook;request:Request}) {
       {list.data&&formOpen&&<CreateForm config={list.data} request={request} close={rows.length?()=>setCreating(false):undefined}
         created={id=>{pick(id);setCreating(false);list.refresh();}}/>}
       {list.data&&!formOpen&&<button className="button ghost paper-new" onClick={()=>setCreating(true)}><Plus size={15}/> 新建模拟盘</button>}
-      <AccountList rows={rows} selected={current} pick={pick}/>
+      <AccountList rows={rows} removed={list.data?.removed??[]} selected={current} pick={pick}/>
       {list.error&&<div className="notice error">{list.error}</div>}
     </div>
     {current?<Account key={current} id={current} useData={useData} request={request} removed={()=>{pick('');list.refresh();}}/>

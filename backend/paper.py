@@ -19,6 +19,7 @@ from collections import defaultdict
 from contextlib import closing
 
 import market
+from divergence import bottom_tags
 import range_band
 import regime
 from control_pool import POOLS
@@ -68,6 +69,7 @@ RUNNING = set()
 def init():
     with closing(market.db()) as db, db:
         db.execute('CREATE TABLE IF NOT EXISTS paper_accounts(id TEXT PRIMARY KEY, created REAL, payload TEXT)')
+        db.execute('CREATE TABLE IF NOT EXISTS paper_removed(id TEXT PRIMARY KEY, removed REAL, payload TEXT)')
 
 
 # ---- calendar --------------------------------------------------------------------------------
@@ -269,8 +271,13 @@ def stop(ident):
 
 def delete(ident):
     def change(i):
-        load(i)
+        acc = load(i)
+        s = summary(acc)
         with closing(market.db()) as db, db:
+            if s['sessions']:       # one line stays: deleting the losers would make the survivors look good
+                line = dict(name=acc['name'], anchor=acc['anchor'], through=acc['last_processed'], sessions=s['sessions'],
+                            return_pct=s['return_pct'], benchmark_return_pct=s['benchmark_return_pct'], closed=s['closed'])
+                db.execute('INSERT OR REPLACE INTO paper_removed VALUES(?,?,?)', (i, time.time(), json.dumps(line)))
             db.execute('DELETE FROM paper_accounts WHERE id=?', (i,))
         return {'deleted': i}
     return _locked(ident, change)
@@ -297,7 +304,7 @@ def run_due(now=None):
 
 
 # ---- data ------------------------------------------------------------------------------------
-def load_histories(pool, target, fresh=()):
+def load_histories(pool, target, fresh=(), priority=()):
     """Recent daily bars fetched after `target` settled; the evening scans usually leave them cached.
 
     `fresh`: symbols a retry should fetch again when their cached copy is older than RETRY seconds.
@@ -305,7 +312,7 @@ def load_histories(pool, target, fresh=()):
     """
     ready = (bounds(target)[1] + dt.timedelta(seconds=SETTLE)).timestamp()
     bars, problems = {}, {}
-    for symbol in dict.fromkeys([BENCHMARK, *POOLS[pool]]):
+    for symbol in dict.fromkeys([BENCHMARK, *priority, *POOLS[pool]]):
         try:
             h = market.history(symbol, '1d', not_before=ready, ttl=RETRY if symbol in fresh else 20 * 3600)
             if h['stale'] and symbol not in fresh:
@@ -401,11 +408,23 @@ class Book:
             if pos['held'] + 1 >= hold and all(x['symbol'] != symbol for x in exits):
                 exits.append(dict(symbol=symbol, reason='time'))
         entries.sort(key=lambda x: (-x['score'], x['symbol']))
+        if self.acc.get('id'):
+            for order in entries:
+                table = self.tables[order['symbol']]
+                end = table['index'][day] + 1
+                order['macd_bottom'] = bottom_tags(table['bars'][:end])
         for order in entries + exits:
             order['range'] = self.range_for(order['symbol'], day)
         leverage, env = self.leverage(day)
         return dict(asof=day, created=time.time(), entries=entries, exits=exits, missing=missing,
                     leverage=leverage, env=env)
+
+
+def divergence_group(record):
+    tags = record.get('macd_bottom')
+    if tags is None:
+        return None
+    return 'triple' if tags['3'] else 'ordinary' if tags['2'] else 'none'
 
 
 def mark_value(acc):
@@ -546,6 +565,10 @@ def step(acc, book, day, prev, pending, peer_ready=True, peer_missing=()):
     if excluded:
         log['notes'].append(f"对照组收盘时缺 {'、'.join(sorted(excluded))} 的行情，这些标的今天两侧都不按规则买卖")
     exited = set()
+    missing_holdings = []
+    opening_cash = acc['cash']
+    opening_interest = totals['interest']
+    first_trade = len(acc.get('trades', ()))
 
     # Borrowed cash accrues interest for the calendar days since the previous close.
     gap = (dt.date.fromisoformat(day) - dt.date.fromisoformat(prev)).days
@@ -565,7 +588,7 @@ def step(acc, book, day, prev, pending, peer_ready=True, peer_missing=()):
         acc['trades'].append(dict(date=day, side='sell', symbol=symbol, group=pos['group'], reason=reason, price=fill,
                                   qty=pos['qty'], fee=pos['qty'] * fill * fee, pnl=pnl,
                                   r=pnl / pos['risk'] if pos['risk'] > 0 else None, entry_date=pos['entry_date'],
-                                  entry=pos['entry'], held=pos['held']))
+                                  entry=pos['entry'], held=pos['held'], score=pos.get('score'), macd_bottom=pos.get('macd_bottom')))
         log['sells'].append(symbol)
 
     # A price basis change (split re-adjustment) rescales the position instead of booking a fake loss.
@@ -589,6 +612,7 @@ def step(acc, book, day, prev, pending, peer_ready=True, peer_missing=()):
     for symbol, pos in list(positions.items()):
         bar = book.bar(symbol, day)
         if not bar or bar['volume'] <= 0:
+            missing_holdings.append(symbol)
             log['notes'].append(f'{symbol} 缺少 {day} 日线，沿用上一收盘估值，未检查止损')
             continue
         if bar['open'] <= pos['stop']:
@@ -644,10 +668,10 @@ def step(acc, book, day, prev, pending, peer_ready=True, peer_missing=()):
         positions[symbol] = dict(symbol=symbol, group=order['group'], qty=qty, entry=price, entry_open=order['open'],
                                  entry_date=day, stop=stop, initial_stop=stop,
                                  target=price + reward * order['distance'] if reward else None, cost=cost, risk=risks[symbol],
-                                 held=0, score=order['score'], last_close=order['close'])
+                                 held=0, score=order['score'], macd_bottom=order.get('macd_bottom'), last_close=order['close'])
         acc['trades'].append(dict(date=day, side='buy', symbol=symbol, group=order['group'], reason='signal',
                                   price=price, qty=qty, fee=qty * price * fee, pnl=None, r=None, score=order['score'],
-                                  limit=limit))
+                                  macd_bottom=order.get('macd_bottom'), limit=limit))
         log['buys'].append(symbol)
 
     # 3. Inside the bar: stop first, then target (no optimistic intraday path).
@@ -666,12 +690,34 @@ def step(acc, book, day, prev, pending, peer_ready=True, peer_missing=()):
 
     value = mark_value(acc)
     spy = book.spy.get(day)
-    acc['equity'].append(dict(date=day, equity=value, cash=acc['cash'], plan_ready=ready,
+    expected_cash = opening_cash - (totals['interest'] - opening_interest)
+    for trade in acc.get('trades', ())[first_trade:]:
+        sign = 1 if trade['side'] == 'sell' else -1
+        expected_cash += sign * trade['qty'] * trade['price'] - trade['fee']
+    cash_ok = abs(acc['cash'] - expected_cash) < .005
+    missing_entries = [row['symbol'] for row in log['skipped'] if row.get('code') == 'no_bar']
+    missing_plan = sorted(set(pending.get('missing') or ()) | set(peer_missing))
+    execution_ok = ready and peer_ready and cash_ok and not (missing_holdings or missing_entries)
+    audit = dict(holdings_complete=not missing_holdings, missing_holdings=missing_holdings,
+                 missing_entries=missing_entries, missing_plan=missing_plan, cash_ok=cash_ok,
+                 execution_ok=execution_ok, complete=execution_ok and not missing_plan)
+    log['audit'] = audit
+    acc['equity'].append(dict(date=day, equity=value, cash=acc['cash'], plan_ready=ready, audit=audit,
                               plan_missing=sorted(pending.get('missing') or ()),
                               paired_session=bool(p.get('forward_only') and signals_allowed),
                               gross=sum(x['qty'] * x['last_close'] for x in positions.values()),
                               positions=len(positions), leverage=lev,
                               benchmark=p['capital'] * spy['close'] / acc['benchmark']['base'] if spy else None))
+    if p.get('forward_only'):
+        floating = defaultdict(float)
+        gaps = set()
+        for symbol, pos in positions.items():
+            group = divergence_group(pos)
+            if group is not None:
+                floating[group] += pos['qty'] * pos['last_close'] * (1-slip) * (1-fee) - pos['cost']
+                if symbol in missing_holdings:
+                    gaps.add(group)
+        acc['equity'][-1]['tag_marks'] = dict(floating=floating, gaps=sorted(gaps))
     acc['log'] = (acc['log'] + [log])[-LOG_KEEP:]
     if value <= 0:
         acc['status'] = 'stopped'
@@ -727,6 +773,8 @@ def advance(ident, now=None, loader=None):
         pool = acc['params']['pool']
         extra = dict(fresh=frozenset(acc['pending']['missing'])) if replan else {}
     try:
+        if loader is None:
+            extra['priority'] = tuple(acc['positions'])
         bars, problems = (loader or load_histories)(pool, target, **extra)
         error = None
     except ValueError as exc:
@@ -861,11 +909,44 @@ def reason_counts(acc):
                 since=min(days) if days else None)
 
 
+def tag_results(acc):
+    """Actual dollar drawdown contribution on the paired 1x account, marked each close."""
+    trades = defaultdict(list)
+    for t in acc['trades']:
+        group = divergence_group(t)
+        if group:
+            trades[group].append(t)
+    results = []
+    for group in ('none', 'ordinary', 'triple'):
+        closed = [t for t in trades[group] if t['side']=='sell']
+        opened = [t for t in trades[group] if t['side']=='buy']
+        realized = defaultdict(float)
+        for t in closed:
+            realized[t['date']] += t['pnl']
+        balance = peak = drawdown = 0.0
+        complete = True
+        for point in acc['equity']:
+            marks = point.get('tag_marks')
+            if marks is None:
+                continue
+            balance += realized[point['date']]
+            pnl = balance + marks['floating'].get(group, 0)
+            peak = max(peak, pnl)
+            drawdown = max(drawdown, peak-pnl)
+            complete = complete and group not in marks['gaps']
+        results.append(dict(group=group, opened=len(opened), dates=len({t['date'] for t in opened}),
+                            closed=len(closed), avg_pnl=sum(t['pnl'] for t in closed)/len(closed) if closed else None,
+                            drawdown=drawdown if opened and complete else None, missing_marks=not complete))
+    return results
+
+
 def public(acc, now=None):
     now = now or dt.datetime.now(NY)
     out = {k: v for k, v in acc.items() if k != 'log'}
     out['log'] = list(reversed(acc['log'][-60:]))
     out['summary'] = summary(acc)
+    if acc['params'].get('forward_only'):
+        out['tag_results'] = tag_results(acc)
     out['pool_label'] = POOL_LABELS.get(acc['params']['pool'], acc['params']['pool'])
     out['strategy_name'] = NAMES.get(acc['params']['strategy'], acc['params']['strategy'])
     out['mode_label'] = MODES[acc['params'].get('leverage_mode', 'fixed')]
@@ -894,6 +975,10 @@ def comparison_results(accounts):
         dates = sorted(set.intersection(*(set(c) for c in curves.values()))) if len(curves) == 2 else []
         dates = dates if len({a['anchor'] for a in members.values()}) == 1 else []
         matched = sum(all(c[d].get('paired_session') for c in curves.values()) for d in dates[1:])
+        audited = [d for d in dates[1:] if all(c[d].get('audit') for c in curves.values())]
+        verified = sum(all(c[d]['audit']['complete'] and c[d].get('paired_session') for c in curves.values()) for d in audited)
+        holdings_days = sum(all(c[d]['audit']['holdings_complete'] for c in curves.values()) for d in audited)
+        execution_days = sum(all(c[d]['audit']['execution_ok'] for c in curves.values()) for d in audited)
         next_ready = None
         asofs = {a['last_processed'] for a in members.values()}
         if len(members) == 2 and len(asofs) == 1:
@@ -913,8 +998,14 @@ def comparison_results(accounts):
                                    metrics=metrics, closed=closed, last_processed=account['last_processed'])
         results.append(dict(id=key, name=name, pool=pool, candidate=strategy, baseline='trend_runner',
                             members=snapshots, from_date=dates[0] if dates else None, through=dates[-1] if dates else None,
-                            matched_days=matched, skipped_days=max(0, len(dates) - 1 - matched), next_ready=next_ready))
+                            verified_days=verified, holdings_days=holdings_days, execution_days=execution_days,
+                            unaudited_days=len(dates[1:])-len(audited), matched_days=matched, skipped_days=max(0, len(dates) - 1 - matched), next_ready=next_ready))
     return results
+
+
+def removed_accounts():
+    with closing(market.db()) as db:
+        return [json.loads(x) for x, in db.execute('SELECT payload FROM paper_removed ORDER BY removed DESC')]
 
 
 def list_accounts():
@@ -931,7 +1022,7 @@ def list_accounts():
                          custom_name=None if pair or acc['name'].startswith(strategy) else acc['name'],
                          anchor=acc['anchor'], last_processed=acc['last_processed'], params=p,
                          summary=summary(acc), updating=acc['id'] in RUNNING))
-    return dict(accounts=rows, comparisons=comparison_results(accounts), limit_labels=LIMITS, skip_labels=SKIPS,
+    return dict(accounts=rows, removed=removed_accounts(), comparisons=comparison_results(accounts), limit_labels=LIMITS, skip_labels=SKIPS,
                 defaults={**{k: v[0] for k, v in FIELDS.items()}, **RISK_DEFAULTS}, allocations=ALLOCATIONS,
                 risk_bases=RISK_BASES,
                 limits={k: [v[1], v[2]] for k, v in FIELDS.items()}, pools=POOL_LABELS,
