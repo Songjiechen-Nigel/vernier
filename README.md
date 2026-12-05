@@ -1,5 +1,13 @@
 # Vernier · 本地量化研究台
 
+[![CI](https://github.com/Songjiechen-Nigel/vernier/actions/workflows/ci.yml/badge.svg)](https://github.com/Songjiechen-Nigel/vernier/actions/workflows/ci.yml)
+
+中文 | [English](README.en.md)
+
+![Vernier：先为不可胜](docs/promo/social.png)
+
+▶ [宣传视频（57 秒）](docs/promo/vernier-promo.mp4) · [海报](docs/promo/poster.png)
+
 为美股 / ETF 与 Crypto 现货做的本地研究台：先检验一条规则、一个分数站不站得住，再谈交易。后端只用 Python 标准库，前端是 React + TradingView Lightweight Charts，行情来自免费公开接口，研究记录存在本机。不接券商、不自动下单，也不是已验证盈利的策略。
 
 几条贯穿全平台的原则：
@@ -18,7 +26,7 @@
 ./start.command
 ```
 
-浏览器打开 http://127.0.0.1:8766，在终端按 Ctrl-C 停止。没有 `dist/` 时脚本会先执行 `npm ci` 和 `npm run build`。
+浏览器打开 http://127.0.0.1:8766，在终端按 Ctrl-C 停止。没有 `dist/` 时脚本会先执行 `npm ci` 和 `npm run build`。没有 zsh 的系统先运行一次 `npm ci && npm run build`，再运行 `python3 backend/server.py`。
 
 - **开发**：`npm run dev`（前端 5178 端口，代理到后端 8766）。前端改动后生产页需要 `npm run build`，Python 改动需要重启服务。
 - **同一 Wi-Fi 访问**：`./start.command --lan`（或双击 `start-wifi.command`）。终端会显示局域网地址；用户名 `vector`，口令在本机 `data/lan-access.txt`，首次启动时生成。服务只接受同一子网、通过口令验证的请求；走的是 HTTP，只在可信网络使用。
@@ -162,7 +170,7 @@
 
 - `backend/`：HTTP 服务（`server.py`）、行情与缓存（`market.py`）、规则与回测引擎（`strategy.py`）、组合（`portfolio.py`）、因子（`factors.py`）、模拟盘（`paper.py`）、下单安全层（`orders.py`）等。
 - `src/`：React 前端。
-- `tests/`：`npm test` 运行全部单元测试，覆盖信号因果性、成交与会计、跳空、仓位上限、缓存回退、因子与模拟盘。
+- `tests/`：`npm test` 运行全部单元测试，覆盖信号因果性、成交与会计、跳空、仓位上限、缓存回退、因子与模拟盘。CI 在 Python 3.9 和 3.13 上运行。
 - `docs/`：[研究守则](docs/RESEARCH_CHECKLIST.md)（新策略、新因子按它做）、[参考研究与实现边界](docs/RESEARCH.md)、[复盘](docs/REVIEW_2026-11.md)（每次改动和实验结论）、`experiments/`（可复现的研究脚本）、`promo/`（宣传素材）。
 - `data/`：本地数据库、口令和缓存，已被 git 忽略。备份时停服务后复制整个目录。
 

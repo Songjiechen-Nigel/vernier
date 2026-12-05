@@ -40,7 +40,7 @@ US_PREFIXES = ('EQUS', 'XNAS', 'XNYS', 'DBEQ', 'ARCX', 'XASE', 'XBOS', 'XPSX', '
 def key():
     value = os.environ.get('DATABENTO_API_KEY') or (KEY_FILE.read_text().strip() if KEY_FILE.exists() else '')
     if not value.startswith('db-'):
-        raise SystemExit('没有找到 Databento API key：把它写进 data/databento-key.txt（一行，以 db- 开头），不要贴到聊天里')
+        raise SystemExit('没有找到 Databento API key：把它写进 data/databento-key.txt（一行，以 db- 开头），不要提交到 git，也不要发给别人')
     return value
 
 

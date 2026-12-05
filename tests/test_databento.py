@@ -37,7 +37,7 @@ class DatabentoTests(unittest.TestCase):
         with patch.dict('os.environ', {}, clear=True), patch.object(databento, 'KEY_FILE', Path('/nonexistent/key.txt')):
             with self.assertRaises(SystemExit) as stop:
                 databento.key()
-        self.assertIn('不要贴到聊天里', str(stop.exception))
+        self.assertIn('不要提交到 git', str(stop.exception))
 
 
 if __name__ == '__main__':
