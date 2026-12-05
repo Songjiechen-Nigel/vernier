@@ -10,12 +10,8 @@ permissions:
 
 jobs:
   backend:
-    name: Python ${{ matrix.python }} tests
+    name: Python 3.13 tests
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ['3.9', '3.13']
     steps:
       - uses: actions/checkout@v4
       # Node runs tests/indicator_parity.mjs, which checks src/indicators.ts against the Python port.
@@ -24,7 +20,18 @@ jobs:
           node-version: 22
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python }}
+          python-version: '3.13'
+      - name: Unit tests (standard library only, no network)
+        run: python -m unittest discover -s tests
+
+  backend-oldest:
+    # The oldest supported Python. setup-python has no 3.9 build for current Ubuntu runners, so use the official image.
+    # There is no Node here, so the TypeScript parity test skips itself; the job above covers it.
+    name: Python 3.9 tests
+    runs-on: ubuntu-latest
+    container: python:3.9-bookworm
+    steps:
+      - uses: actions/checkout@v4
       - name: Unit tests (standard library only, no network)
         run: python -m unittest discover -s tests
 
