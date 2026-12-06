@@ -28,7 +28,7 @@
 
 浏览器打开 http://127.0.0.1:8766，在终端按 Ctrl-C 停止。没有 `dist/` 时脚本会先执行 `npm ci` 和 `npm run build`。没有 zsh 的系统先运行一次 `npm ci && npm run build`，再运行 `python3 backend/server.py`。
 
-- **开发**：`npm run dev`（前端 5178 端口，代理到后端 8766）。前端改动后生产页需要 `npm run build`，Python 改动需要重启服务。
+- **开发**：`npm run dev`（前端 5178 端口，代理到后端 8766）。前端改动后生产页需要 `npm run build`，Python 改动需要重启服务。前端代码用 Prettier 统一格式，提交前运行 `npm run format`，CI 会检查。
 - **同一 Wi-Fi 访问**：`./start.command --lan`（或双击 `start-wifi.command`）。终端会显示局域网地址；用户名 `vector`，口令在本机 `data/lan-access.txt`，首次启动时生成。服务只接受同一子网、通过口令验证的请求；走的是 HTTP，只在可信网络使用。
 
 ## 功能

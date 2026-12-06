@@ -45,4 +45,6 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-fund --no-audit
+      - name: Formatting (Prettier)
+        run: npm run format:check
       - run: npm run build

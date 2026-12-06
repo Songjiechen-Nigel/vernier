@@ -30,7 +30,7 @@ Requires Python 3.9+. The first start builds the frontend with npm, which needs 
 
 Open http://127.0.0.1:8766 and press Ctrl-C in the terminal to stop. If `dist/` is missing, the script runs `npm ci` and `npm run build` first. On systems without zsh, run `npm ci && npm run build` once, then `python3 backend/server.py`.
 
-- **Development**: `npm run dev` (frontend on port 5178, proxied to the backend on 8766). Rebuild with `npm run build` after frontend changes; restart the server after Python changes.
+- **Development**: `npm run dev` (frontend on port 5178, proxied to the backend on 8766). Rebuild with `npm run build` after frontend changes; restart the server after Python changes. Frontend code is formatted with Prettier: run `npm run format` before committing; CI checks it.
 - **Access from the same Wi-Fi**: `./start.command --lan` (or double-click `start-wifi.command`). The terminal shows the LAN address; the user name is `vector` and the password is in `data/lan-access.txt`, created on first start. Only requests from the same subnet with the password are accepted. It is plain HTTP — use it on trusted networks only.
 
 ## Features

@@ -36,8 +36,8 @@ export function chartOptions(overrides: Options = {}): Options {
     },
   };
   for (const [key, value] of Object.entries(overrides)) {
-    base[key] = value && typeof value === 'object' && !Array.isArray(value) && base[key]
-      ? {...base[key], ...value} : value;
+    base[key] =
+      value && typeof value === 'object' && !Array.isArray(value) && base[key] ? {...base[key], ...value} : value;
   }
   return base;
 }
@@ -51,8 +51,8 @@ export function resultChartOptions(overrides: Options = {}): Options {
     timeScale: {minBarSpacing: 0.001},
   };
   for (const [key, value] of Object.entries(overrides)) {
-    merged[key] = value && typeof value === 'object' && !Array.isArray(value) && merged[key]
-      ? {...merged[key], ...value} : value;
+    merged[key] =
+      value && typeof value === 'object' && !Array.isArray(value) && merged[key] ? {...merged[key], ...value} : value;
   }
   return chartOptions(merged);
 }
@@ -63,10 +63,18 @@ export function easternTime(intraday: boolean): Options {
   const fmt = (opts: Intl.DateTimeFormatOptions) =>
     new Intl.DateTimeFormat('zh-CN', {timeZone: 'America/New_York', hour12: false, ...opts});
   const at = (t: any) => new Date(typeof t === 'number' ? t * 1000 : Date.UTC(t.year, t.month - 1, t.day, 12));
-  const full = fmt(intraday ? {year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'}
-    : {year: 'numeric', month: '2-digit', day: '2-digit'});
-  const ticks = [fmt({year: 'numeric'}), fmt({month: 'short'}), fmt({month: '2-digit', day: '2-digit'}),
-    fmt({hour: '2-digit', minute: '2-digit'}), fmt({hour: '2-digit', minute: '2-digit', second: '2-digit'})];
+  const full = fmt(
+    intraday
+      ? {year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'}
+      : {year: 'numeric', month: '2-digit', day: '2-digit'},
+  );
+  const ticks = [
+    fmt({year: 'numeric'}),
+    fmt({month: 'short'}),
+    fmt({month: '2-digit', day: '2-digit'}),
+    fmt({hour: '2-digit', minute: '2-digit'}),
+    fmt({hour: '2-digit', minute: '2-digit', second: '2-digit'}),
+  ];
   return {
     localization: {timeFormatter: (t: any) => full.format(at(t)) + (intraday ? ' ET' : '')},
     timeScale: {tickMarkFormatter: (t: any, type: number) => (ticks[type] ?? ticks[2]).format(at(t))},
@@ -75,4 +83,7 @@ export function easternTime(intraday: boolean): Options {
 
 /** Hex color with alpha suffix, e.g. alpha('#5ed3a0', 0.2). */
 export const alpha = (hex: string, value: number) =>
-  hex + Math.round(Math.max(0, Math.min(1, value)) * 255).toString(16).padStart(2, '0');
+  hex +
+  Math.round(Math.max(0, Math.min(1, value)) * 255)
+    .toString(16)
+    .padStart(2, '0');
