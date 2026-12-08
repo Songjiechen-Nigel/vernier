@@ -25,6 +25,19 @@ const local = (t?: number | null) =>
         hour12: false,
       })
     : '—';
+function Excursion({data}: {data?: Payload}) {
+  if (!data) return <>—</>;
+  const lowerBound = data.missing_sessions > 0 || data.partial_exit;
+  return (
+    <>
+      {lowerBound ? '≥ ' : ''}
+      {num(data.mae_pct, 2)}% / {lowerBound ? '≥ ' : ''}
+      {num(data.mfe_pct, 2)}%{data.missing_sessions > 0 && <small>缺 {data.missing_sessions} 个交易日日线</small>}
+      {data.partial_exit && <small>日内退出仅计已知价</small>}
+    </>
+  );
+}
+
 const reasons: Record<string, string> = {
   signal: '信号离场',
   time: '持有期满',
@@ -984,6 +997,7 @@ function Account({
                   <th>止盈</th>
                   <th>浮动盈亏</th>
                   <th>占权益</th>
+                  <th>MAE / MFE</th>
                 </tr>
               </thead>
               <tbody>
@@ -1010,6 +1024,9 @@ function Account({
                         </small>
                       </td>
                       <td>{s.equity > 0 ? num((100 * value) / s.equity, 1) + '%' : '—'}</td>
+                      <td>
+                        <Excursion data={x.excursion} />
+                      </td>
                     </tr>
                   );
                 })}
@@ -1038,6 +1055,7 @@ function Account({
                   <th>数量</th>
                   <th>净盈亏</th>
                   <th>R</th>
+                  <th>MAE / MFE</th>
                 </tr>
               </thead>
               <tbody>
@@ -1067,6 +1085,9 @@ function Account({
                       <td>{num(t.qty, 4)}</td>
                       <td className={tone(t.pnl)}>{t.pnl == null ? '—' : signedMoney(t.pnl)}</td>
                       <td>{t.r == null ? '—' : (t.r > 0 ? '+' : '') + t.r.toFixed(2)}</td>
+                      <td>
+                        <Excursion data={t.excursion} />
+                      </td>
                     </tr>
                   ))}
               </tbody>
@@ -1075,6 +1096,10 @@ function Account({
         ) : (
           <div className="evaluation-body fineprint">还没有成交。</div>
         )}
+        <div className="panel-foot">
+          MAE / MFE 为相对买入成交价的最大不利 /
+          有利波动。整日持仓使用日线高低价，离场日使用已知的开盘和成交价。日内触发离场或缺日线时显示已知下界。手续费单列于模拟盘盈亏。
+        </div>
       </section>
 
       {acc.tag_results && (

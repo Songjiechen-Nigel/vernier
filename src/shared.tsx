@@ -58,7 +58,7 @@ export async function api(path: string, body?: Any) {
   if (!r.ok) throw new Error(data.error || '请求失败');
   return data;
 }
-export function useData(path: string, interval = 0) {
+export function useData(path: string, interval = 0, refreshOnReconnect = 0) {
   const [state, setState] = useState<{path: string; data: any; error: string; loading: boolean}>({
     path,
     data: null,
@@ -69,11 +69,11 @@ export function useData(path: string, interval = 0) {
   useEffect(() => {
     let active = true;
     let busy = false;
-    const fetchData = async () => {
+    const fetchData = async (recover = false) => {
       if (busy) return;
       busy = true;
       try {
-        const data = await api(path);
+        const data = await api(recover ? path + (path.includes('?') ? '&' : '?') + 'recover=1' : path);
         if (active) setState({path, data, error: '', loading: false});
       } catch (e) {
         if (active)
@@ -87,13 +87,13 @@ export function useData(path: string, interval = 0) {
         busy = false;
       }
     };
-    fetchData();
-    const timer = interval ? setInterval(fetchData, interval) : undefined;
+    fetchData(refreshOnReconnect !== 0);
+    const timer = interval ? setInterval(() => fetchData(), interval) : undefined;
     return () => {
       active = false;
       if (timer) clearInterval(timer);
     };
-  }, [path, interval, revision]);
+  }, [path, interval, revision, refreshOnReconnect]);
   const visible = state.path === path ? state : {data: null, error: '', loading: true};
   return {...visible, refresh: () => setRevision(value => value + 1)};
 }
@@ -102,14 +102,20 @@ export function useQuote(symbol: string) {
   const [tick, setTick] = useState<any>(null);
   const [connected, setConnected] = useState(false);
   const [now, setNow] = useState(Date.now());
+  const [reconnect, setReconnect] = useState<{symbol: string; token: number} | null>(null);
   useEffect(() => {
     setTick(null);
     setConnected(false);
+    setReconnect(null);
     if (!symbol.endsWith('-USD')) return;
     let ws: WebSocket;
     let retry: any;
     let stopped = false;
+    let receivedBefore = false;
+    let lastFrame = Date.now();
     const connect = () => {
+      let ready = false;
+      lastFrame = Date.now();
       ws = new WebSocket('wss://ws-feed.exchange.coinbase.com');
       ws.onopen = () => {
         ws.send(JSON.stringify({type: 'subscribe', product_ids: [symbol], channels: ['ticker', 'heartbeat']}));
@@ -117,7 +123,14 @@ export function useQuote(symbol: string) {
       ws.onmessage = e => {
         try {
           const d = JSON.parse(e.data);
-          if (d.type === 'ticker' && d.product_id === symbol) {
+          if (d.product_id !== symbol || (d.type !== 'ticker' && d.type !== 'heartbeat')) return;
+          lastFrame = Date.now();
+          if (!ready) {
+            ready = true;
+            if (receivedBefore) setReconnect({symbol, token: lastFrame});
+            receivedBefore = true;
+          }
+          if (d.type === 'ticker') {
             const p = Number(d.price),
               t = Date.parse(d.time);
             if (Number.isFinite(p) && p > 0 && Number.isFinite(t)) {
@@ -137,7 +150,12 @@ export function useQuote(symbol: string) {
       };
     };
     connect();
-    const clock = setInterval(() => setNow(Date.now()), 5000);
+    const clock = setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if ((ws?.readyState === WebSocket.OPEN || ws?.readyState === WebSocket.CONNECTING) && current - lastFrame > 30000)
+        ws.close();
+    }, 5000);
     return () => {
       stopped = true;
       clearTimeout(retry);
@@ -146,7 +164,7 @@ export function useQuote(symbol: string) {
     };
   }, [symbol]);
   const live = connected && tick && now - tick.received < 30000 && now - tick.time * 1000 < 60000;
-  return {quote: live ? tick : data, live, error};
+  return {quote: live ? tick : data, live, error, reconnectToken: reconnect?.symbol === symbol ? reconnect.token : 0};
 }
 export function Pill({children, tone = 'muted'}: {children: React.ReactNode; tone?: string}) {
   return <span className={'pill ' + tone}>{children}</span>;

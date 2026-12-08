@@ -74,6 +74,50 @@ class PaperTests(unittest.TestCase):
         with patch.object(paper, 'POOLS', pool):
             return paper.advance(ident, now, loader)
 
+    def test_excursion_excludes_unknown_exit_day_prices_and_tracks_data_gaps(self):
+        def candle(op, high, low, close):
+            return dict(open=op,high=high,low=low,close=close,volume=100)
+        bars={
+            '2026-12-02':candle(100,110,96,105),
+            '2026-12-04':candle(103,300,10,98),
+        }
+        book=SimpleNamespace(spy={}, bar=lambda symbol, day:bars.get(day))
+        params, _ = paper.setup(dict(strategy='trend_runner',fee_bps=0,slippage_bps=0))
+        pos=dict(symbol='AAA',group='测试',qty=1,entry=100.,entry_open=100.,entry_date='2026-12-02',
+                 stop=90.,initial_stop=90.,target=None,cost=100.,risk=10.,held=0,last_close=105.)
+        acc=dict(params=params, cash=4900., positions={'AAA':pos}, totals={'fees':0.,'interest':0.},
+                 trades=[],equity=[],log=[],status='active')
+        pending=dict(created=None,entries=[],exits=[])
+        paper.step(acc,book,'2026-12-03','2026-12-02',pending)
+        self.assertEqual(pos['excursion']['missing_sessions'],1)
+        self.assertAlmostEqual(pos['excursion']['mae_pct'],4)
+        self.assertAlmostEqual(pos['excursion']['mfe_pct'],10)
+        paper.step(acc,book,'2026-12-04','2026-12-03',pending)
+        trade=acc['trades'][0]
+        self.assertEqual(trade['reason'],'stop_loss')
+        self.assertTrue(trade['excursion']['partial_exit'])
+        self.assertAlmostEqual(trade['excursion']['mae_pct'],10)
+        self.assertAlmostEqual(trade['excursion']['mfe_pct'],10)
+        self.assertEqual(trade['excursion']['missing_sessions'],1)
+
+    def test_at_open_exit_ignores_the_rest_of_the_session(self):
+        start='2026-12-03'
+        day='2026-12-04'
+        pos=dict(symbol='AAA',group='测试',qty=1,entry=100.,entry_open=100.,entry_date=start,
+                 stop=90.,initial_stop=90.,target=None,cost=100.,risk=10.,held=0,last_close=105.,
+                 excursion=paper.new_excursion())
+        params, _ = paper.setup(dict(strategy='trend_runner',fee_bps=0,slippage_bps=0))
+        acc=dict(params=params,cash=4900.,positions={'AAA':pos},totals={'fees':0.,'interest':0.},
+                 trades=[],equity=[],log=[],status='active')
+        candle=dict(open=104,high=200,low=20,close=99,volume=100)
+        book=SimpleNamespace(spy={},bar=lambda symbol, stamp:candle if stamp==day else None)
+        paper.step(acc,book,day,start,dict(entries=[],exits=[dict(symbol='AAA',reason='signal')]))
+        trade,=acc['trades']
+        self.assertEqual(trade['reason'],'signal')
+        self.assertFalse(trade['excursion']['partial_exit'])
+        self.assertEqual(trade['excursion']['mae_pct'],0)
+        self.assertAlmostEqual(trade['excursion']['mfe_pct'],4)
+
     def test_calendar_anchor_and_settle(self):
         self.assertEqual(paper.opened_session(at('2026-11-29', 12)).isoformat(), '2026-11-27')
         self.assertEqual(paper.opened_session(at('2026-11-30', 8)).isoformat(), '2026-11-27')

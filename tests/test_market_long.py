@@ -66,6 +66,38 @@ class LongHistoryTests(unittest.TestCase):
    value=market.coinbase('BTC-USD','1d',since=int(time.time())-3*DAY)
   self.assertEqual(len(calls),1);self.assertEqual(len(value['bars']),5)
 
+ def test_coinbase_reconnect_repairs_cache_holes_and_excludes_forming_candle(self):
+  step=3600
+  end=480000*step
+  start=end-30*step
+  prior=bars(start,29,step=step)
+  def candle(i):
+   b=bars(start,31,step=step)[i]
+   return [b['time'],b['low'],b['high'],b['open'],b['close'],b['volume']]
+  # Return a revised row, the interior gap, a missed close, and an in-progress row in reverse order.
+  reply=[candle(i) for i in (30,29,27,26,25,24)]
+  with patch.object(market.time,'time',return_value=end+10), patch.object(market,'get_json',return_value=reply) as get:
+   self.seed('bars:BTC-USD:1h',{'bars':prior[:25]+prior[26:]},age=60)
+   got=market.history('BTC-USD','1h',recover=True)
+   again=market.history('BTC-USD','1h',recover=True)
+  self.assertEqual(len(get.call_args_list),1)
+  self.assertEqual(got['recent_closed'],{'interval':'1h','expected':24,'missing':0})
+  self.assertEqual([b['time'] for b in got['bars']],list(range(start,end,step)))
+  self.assertEqual(got['bars'],again['bars'])
+
+ def test_coinbase_reconnect_does_not_make_up_missing_candles(self):
+  step=3600
+  end=480000*step
+  start=end-7*step
+  prior=bars(start,6,step=step)
+  b=prior[-1]
+  reply=[[b['time'],b['low'],b['high'],b['open'],b['close'],b['volume']]]
+  with patch.object(market.time,'time',return_value=end+10), patch.object(market,'get_json',return_value=reply):
+   self.seed('bars:BTC-USD:1h',{'bars':prior},age=60)
+   got=market.history('BTC-USD','1h',recover=True)
+  self.assertEqual(got['recent_closed'],{'interval':'1h','expected':7,'missing':1})
+  self.assertEqual(got['last_bar_at'],end-2*step)
+
  def test_current_coinbase_open_is_separate_from_completed_bars(self):
   end=20_000*DAY
   now=end+1800

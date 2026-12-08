@@ -32,6 +32,7 @@ import records
 import replay
 import swing_research
 import research_jobs
+import quote_audit
 import onchain
 import market_context
 import timeframes
@@ -111,6 +112,7 @@ class Handler(BaseHTTPRequestHandler):
                                     rows=int(q.get('rows','16')),step=q.get('step') or None,forming=view.get('forming')))
   if path=='/api/scorecards/cohorts':return self.send(scorecards.cohort_comparison(q.get('group','stock'),q.get('strategy','trend')))
   if path.startswith('/api/scorecards/'):return self.send(scorecards.detail(path.rsplit('/',1)[-1]))
+  if path=='/api/research/quote-audit':return self.send(quote_audit.status())
   if path=='/api/research/daily':return self.send(research_jobs.status())
   if path=='/api/research/replay':return self.send(replay.get_report(q.get('id')))
   if path=='/api/portfolio':return self.send(records.portfolio_runs())
@@ -131,12 +133,13 @@ class Handler(BaseHTTPRequestHandler):
    if strategy not in screening.STRATEGY_IDS:raise ValueError('未知策略')
    symbol=q.get('symbol','SPY');interval=HORIZONS[horizon]['interval'];tf=q.get('tf') or interval
    if tf not in timeframes.TIMEFRAMES:raise ValueError('不支持的图表周期')
-   h=market.history(symbol,interval)
+   recover=q.get('recover')=='1'
+   h=market.history(symbol,interval,recover=True) if recover else market.history(symbol,interval)
    observation=screening.record_history(h)
    plan=observation['plans'][horizon][strategy]
    if h['stale']:plan.update(eligible=False,score=None,breakdown=[],action='数据过期',reason='暂停新入场判断，等待数据恢复')
    # The plan always comes from the horizon's own interval; another tf only changes what is drawn.
-   view=h if tf==interval else chart_view(symbol,tf,h)
+   view=h if tf==interval else chart_view(symbol,tf,h,recover=recover)
    f=features(view['bars'],horizon)
    view['indicators']={k:[{'time':b['time'],'value':v} for b,v in zip(view['bars'],f[k])] for k in ['fast','slow']}
    view.update(pivots=f['pivots'],plan=plan,tf=tf,signal_interval=interval,forming=view.get('forming'))
@@ -272,14 +275,16 @@ class Handler(BaseHTTPRequestHandler):
 
 VIEW_BARS=1000
 
-def chart_view(symbol,tf,signal):
+def chart_view(symbol,tf,signal,recover=False):
  """Bars for a chart timeframe other than the signal interval, aggregated when the provider has none.
 
  US 4H and 1W read the long span (one Yahoo request, merged from the recent cache) so the
  aggregated chart is not a few dozen bars; crypto keeps the recent span to avoid paging Coinbase.
  """
  base=timeframes.TIMEFRAMES[tf];crypto=signal['asset']=='crypto'
- src=signal if base==signal['interval'] else market.history(symbol,base)
+ src=signal
+ if base!=signal['interval']:
+  src=market.history(symbol,base,recover=True) if recover and crypto else market.history(symbol,base)
  if tf!=base and not crypto:
   try:src=market.history(symbol,base,long=True)
   except ValueError:pass
@@ -295,6 +300,7 @@ def main():
  research_stop=threading.Event()
  try:
   with ThreadingHTTPServer(('127.0.0.1',PORT),Handler) as local:
+   quote_audit.init()
    if args.lan:
     interface=wifi_network()
     path=market.DATA/'lan-access.txt'
@@ -307,6 +313,7 @@ def main():
    print(f'本机访问 http://127.0.0.1:{PORT}',flush=True)
    threading.Thread(target=research_jobs.run_paper,args=(research_stop,),daemon=True).start()
    threading.Thread(target=research_jobs.run,args=(research_stop,),daemon=True).start()
+   threading.Thread(target=quote_audit.run,args=(research_stop,),daemon=True,name='vernier-quote-audit').start()
    threading.Thread(target=alerts.run,args=(research_stop,),daemon=True,name='vernier-price-alerts').start()
    threading.Thread(target=health.run,args=(research_stop,),daemon=True,name='vernier-health').start()
    footprint.RECORDER.start()  # Coinbase public trades for exact crypto footprints

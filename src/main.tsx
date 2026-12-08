@@ -171,6 +171,7 @@ function App() {
     });
   const forcedStudy = strategy === 'macd_zero' ? 'macd' : '';
   const shownStudies = forcedStudy && !studies.includes(forcedStudy) ? [...studies, forcedStudy] : studies;
+  const {quote, live, error: quoteError, reconnectToken} = useQuote(symbol);
   const hist = useData(
     '/history?symbol=' +
       symbol +
@@ -180,12 +181,12 @@ function App() {
       strategy +
       (chartTf !== signalTf ? '&tf=' + chartTf : ''),
     120000,
+    reconnectToken,
   );
   const histKey = symbol + '|' + horizon + '|' + strategy;
   const kept = useRef<{key: string; data: Any} | null>(null);
   if (hist.data) kept.current = {key: histKey, data: hist.data};
   const histData = hist.data ?? (kept.current?.key === histKey ? kept.current.data : null);
-  const {quote, live, error: quoteError} = useQuote(symbol);
   const [clock, setClock] = useState(new Date());
   const workspace = useData('/workspace', 15000);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -828,6 +829,17 @@ function App() {
                       {hist.data?.source || '连接数据源中'} · {hist.data?.count || 0} 根 ·{' '}
                       {hist.error ? '读取失败' : hist.data?.stale ? '缓存过期' : '历史 K 线'} · 完成{' '}
                       {date(hist.data?.bar_end_at)} · 获取 {date(hist.data?.fetched_at)} ET
+                      {hist.data?.recent_closed?.missing > 0 && (
+                        <small className="amber">
+                          {' · 最近 ' +
+                            hist.data.recent_closed.expected +
+                            ' 根 ' +
+                            tfLabel(hist.data.recent_closed.interval) +
+                            ' 已收盘 K 线仍缺 ' +
+                            hist.data.recent_closed.missing +
+                            ' 根'}
+                        </small>
+                      )}
                     </span>
                     <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">
                       Charts by TradingView

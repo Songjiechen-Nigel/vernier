@@ -121,12 +121,15 @@ def patch_close(t,i,q,meta,interval):
  return {'time':t,'open':op,'high':max(float(row['high']),op,cl),'low':min(float(row['low']),op,cl),'close':cl,
          'volume':float(volume),'patched':'close'}
 
-def yahoo(symbol,interval,long=False):
+def yahoo_chart(symbol,interval,long=False):
  span=LONG_RANGE[interval] if long else ('2y' if interval=='1d' else '60d')
  query=urllib.parse.urlencode({'range':span,'interval':interval,'events':'div,splits','includePrePost':'false'})
  data=get_json('https://query1.finance.yahoo.com/v8/finance/chart/'+urllib.parse.quote(symbol)+'?'+query)
  if not data.get('chart',{}).get('result'):raise ValueError('Yahoo 无有效结果')
- result=data['chart']['result'][0];q=result['indicators']['quote'][0];bars=[];now=time.time();daily_open=None
+ return data['chart']['result'][0]
+
+def yahoo(symbol,interval,long=False):
+ result=yahoo_chart(symbol,interval,long);q=result['indicators']['quote'][0];bars=[];now=time.time();daily_open=None
  for i,t in enumerate(result.get('timestamp',[])):
   if t>now:continue
   if bar_end(t,interval,False)>now:
@@ -265,7 +268,31 @@ def long_fetch(symbol,interval,crypto,short_key,long_key,ttl):
  value=coinbase(symbol,interval,keep=keep) if crypto else public_us_history(symbol,interval,long=True)
  return dict(value,span='long')
 
-def history(symbol,interval,not_before=None,long=False,ttl=None):
+def recover_coinbase(symbol, interval, cache_key):
+ """Refresh the recent closed candles and merge them into the same chart cache."""
+ previous=peek(cache_key)
+ if previous:
+  step=seconds_for(interval)
+  last=previous['bars'][-1]['time']
+  end=int(time.time())//step*step
+  if end-last<=280*step:
+   # One overlapping page repairs old holes as well as bars that closed while offline.
+   fresh=coinbase(symbol,interval,since=end-280*step)
+   merged=extend(previous['bars'],fresh['bars'],839*step)
+   if merged:
+    return dict(fresh,bars=merged)
+ return coinbase(symbol,interval)
+
+def recent_crypto_gaps(bars,interval,now):
+ step=seconds_for(interval)
+ end=int(now)//step*step
+ window=24 if interval=='1h' else 7
+ # Do not count periods before the first known candle of a newly listed market.
+ start=max(bars[0]['time'],end-window*step)
+ available={b['time'] for b in bars if start<=b['time']<end}
+ return dict(interval=interval,expected=max(0,(end-start)//step),missing=sum(t not in available for t in range(start,end,step)))
+
+def history(symbol,interval,not_before=None,long=False,ttl=None,recover=False):
  """Bars plus freshness metadata. long=True is the research span (separate cache, ~10y daily)."""
  item=find(symbol)
  if not item or interval not in ('1d','1h'):raise ValueError('不支持的标的或周期')
@@ -274,7 +301,10 @@ def history(symbol,interval,not_before=None,long=False,ttl=None):
  if long:
   value,fetched,error=cached(long_key,ttl,lambda:long_fetch(symbol,interval,crypto,short_key,long_key,ttl),not_before)
  else:
-  value,fetched,error=cached(short_key,ttl,lambda:coinbase(symbol,interval) if crypto else public_us_history(symbol,interval),not_before)
+  if crypto and recover:
+   value,fetched,error=cached(short_key,min(ttl,20),lambda:recover_coinbase(symbol,interval,short_key),not_before)
+  else:
+   value,fetched,error=cached(short_key,ttl,lambda:coinbase(symbol,interval) if crypto else public_us_history(symbol,interval),not_before)
  result=dict(value)
  end=bar_end(value['bars'][-1]['time'],interval,crypto)
  stale=stale_bar(end,interval,crypto,fetched,error)
@@ -285,6 +315,7 @@ def history(symbol,interval,not_before=None,long=False,ttl=None):
          and math.isfinite(daily_open['open']) and daily_open['open']>0):daily_open=None
  gaps=sum(1 for a,b in zip(value['bars'],value['bars'][1:]) if crypto and b['time']-a['time']>seconds_for(interval))
  result.update({'symbol':symbol,'interval':interval,'fetched_at':fetched,'last_bar_at':value['bars'][-1]['time'],'bar_end_at':end,'asset':item['asset'],'stale':stale,'error':error,'gaps':gaps,'count':len(value['bars']),'read_only':True,'daily_open':daily_open})
+ if crypto:result['recent_closed']=recent_crypto_gaps(value['bars'],interval,now)
  return result
 
 def seconds_for(interval):return 3600 if interval=='1h' else 86400

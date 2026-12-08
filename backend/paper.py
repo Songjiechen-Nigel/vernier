@@ -427,6 +427,36 @@ def divergence_group(record):
     return 'triple' if tags['3'] else 'ordinary' if tags['2'] else 'none'
 
 
+def new_excursion():
+    return dict(mae_pct=0., mfe_pct=0., missing_sessions=0, partial_exit=False)
+
+
+def record_excursion(stats, entry, low, high):
+    stats['mae_pct'] = max(stats['mae_pct'], 100 * (1 - low / entry))
+    stats['mfe_pct'] = max(stats['mfe_pct'], 100 * (high / entry - 1))
+
+
+def prior_excursion(pos, through, get_bar):
+    """Reconstruct a legacy open position up to its last already-booked session."""
+    day = dt.date.fromisoformat(pos['entry_date'])
+    end = dt.date.fromisoformat(through)
+    stats = new_excursion()
+    base = get_bar(day.isoformat())
+    if not base or base['volume'] <= 0:
+        # Without the entry-day price we cannot align the price basis of earlier marks.
+        stats['missing_sessions'] = 1 + len(sessions_between(day, end))
+        return stats
+    ratio = base['open'] / pos['entry_open']
+    entry = pos['entry'] * ratio if abs(ratio - 1) > .02 else pos['entry']
+    for held_day in [day, *sessions_between(day, end)]:
+        bar = get_bar(held_day.isoformat())
+        if bar and bar['volume'] > 0:
+            record_excursion(stats, entry, bar['low'], bar['high'])
+        else:
+            stats['missing_sessions'] += 1
+    return stats
+
+
 def mark_value(acc):
     slip, fee = acc['params']['slippage_bps'] / 1e4, acc['params']['fee_bps'] / 1e4
     return acc['cash'] + sum(p['qty'] * p['last_close'] * (1 - slip) * (1 - fee) for p in acc['positions'].values())
@@ -577,9 +607,12 @@ def step(acc, book, day, prev, pending, peer_ready=True, peer_missing=()):
         acc['cash'] -= interest
         totals['interest'] += interest
 
-    def sell(symbol, raw, reason):
+    def sell(symbol, raw, reason, open_price, intraday=False):
         pos = positions.pop(symbol)
         fill = max(1e-6, raw * (1 - slip))
+        stats = pos['excursion']
+        record_excursion(stats, pos['entry'], min(open_price, fill), max(open_price, fill))
+        stats['partial_exit'] = intraday
         proceeds = pos['qty'] * fill * (1 - fee)
         pnl = proceeds - pos['cost']
         acc['cash'] += proceeds
@@ -588,11 +621,14 @@ def step(acc, book, day, prev, pending, peer_ready=True, peer_missing=()):
         acc['trades'].append(dict(date=day, side='sell', symbol=symbol, group=pos['group'], reason=reason, price=fill,
                                   qty=pos['qty'], fee=pos['qty'] * fill * fee, pnl=pnl,
                                   r=pnl / pos['risk'] if pos['risk'] > 0 else None, entry_date=pos['entry_date'],
-                                  entry=pos['entry'], held=pos['held'], score=pos.get('score'), macd_bottom=pos.get('macd_bottom')))
+                                  entry=pos['entry'], held=pos['held'], score=pos.get('score'), macd_bottom=pos.get('macd_bottom'),
+                                  excursion=stats))
         log['sells'].append(symbol)
 
     # A price basis change (split re-adjustment) rescales the position instead of booking a fake loss.
     for symbol, pos in positions.items():
+        if 'excursion' not in pos:
+            pos['excursion'] = prior_excursion(pos, prev, lambda d: book.bar(symbol, d))
         bar = book.bar(symbol, pos['entry_date'])
         if bar and abs(bar['open'] / pos['entry_open'] - 1) > .02:
             ratio = bar['open'] / pos['entry_open']
@@ -613,16 +649,17 @@ def step(acc, book, day, prev, pending, peer_ready=True, peer_missing=()):
         bar = book.bar(symbol, day)
         if not bar or bar['volume'] <= 0:
             missing_holdings.append(symbol)
+            pos['excursion']['missing_sessions'] += 1
             log['notes'].append(f'{symbol} 缺少 {day} 日线，沿用上一收盘估值，未检查止损')
             continue
         if bar['open'] <= pos['stop']:
-            sell(symbol, bar['open'], 'gap_stop')
+            sell(symbol, bar['open'], 'gap_stop', bar['open'])
         elif pos['target'] is not None and bar['open'] >= pos['target']:
-            sell(symbol, pos['target'], 'take_profit')
+            sell(symbol, pos['target'], 'take_profit', bar['open'])
         elif symbol in signal_exits:
-            sell(symbol, bar['open'], 'signal')
+            sell(symbol, bar['open'], 'signal', bar['open'])
         elif pos['held'] >= limits['hold']:
-            sell(symbol, bar['open'], 'time')
+            sell(symbol, bar['open'], 'time', bar['open'])
 
     # 2. Use opening prices only to size the orders from the frozen portfolio plan.
     opens = {}
@@ -668,7 +705,8 @@ def step(acc, book, day, prev, pending, peer_ready=True, peer_missing=()):
         positions[symbol] = dict(symbol=symbol, group=order['group'], qty=qty, entry=price, entry_open=order['open'],
                                  entry_date=day, stop=stop, initial_stop=stop,
                                  target=price + reward * order['distance'] if reward else None, cost=cost, risk=risks[symbol],
-                                 held=0, score=order['score'], macd_bottom=order.get('macd_bottom'), last_close=order['close'])
+                                 held=0, score=order['score'], macd_bottom=order.get('macd_bottom'), last_close=order['close'],
+                                 excursion=new_excursion())
         acc['trades'].append(dict(date=day, side='buy', symbol=symbol, group=order['group'], reason='signal',
                                   price=price, qty=qty, fee=qty * price * fee, pnl=None, r=None, score=order['score'],
                                   macd_bottom=order.get('macd_bottom'), limit=limit))
@@ -680,13 +718,14 @@ def step(acc, book, day, prev, pending, peer_ready=True, peer_missing=()):
         if not bar or bar['volume'] <= 0:
             continue
         if bar['open'] <= pos['stop']:
-            sell(symbol, bar['open'], 'gap_stop')
+            sell(symbol, bar['open'], 'gap_stop', bar['open'])
         elif bar['low'] <= pos['stop']:
-            sell(symbol, pos['stop'], 'stop_loss')
+            sell(symbol, pos['stop'], 'stop_loss', bar['open'], intraday=True)
         elif pos['target'] is not None and bar['high'] >= pos['target']:
-            sell(symbol, pos['target'], 'take_profit')
+            sell(symbol, pos['target'], 'take_profit', bar['open'], intraday=True)
         else:
             pos['last_close'] = bar['close']
+            record_excursion(pos['excursion'], pos['entry'], bar['low'], bar['high'])
 
     value = mark_value(acc)
     spy = book.spy.get(day)
@@ -944,6 +983,13 @@ def public(acc, now=None):
     now = now or dt.datetime.now(NY)
     out = {k: v for k, v in acc.items() if k != 'log'}
     out['log'] = list(reversed(acc['log'][-60:]))
+    if any('excursion' not in p for p in acc['positions'].values()):
+        out['positions'] = dict(acc['positions'])
+        for symbol, pos in acc['positions'].items():
+            if 'excursion' not in pos:
+                cached = market.peek('bars:' + symbol + ':1d') or {}
+                bars = daily_rows(cached.get('bars', []), False)
+                out['positions'][symbol] = dict(pos, excursion=prior_excursion(pos, acc['last_processed'], bars.get))
     out['summary'] = summary(acc)
     if acc['params'].get('forward_only'):
         out['tag_results'] = tag_results(acc)

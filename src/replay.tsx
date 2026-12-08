@@ -230,6 +230,77 @@ function SwingResearch({
   );
 }
 
+function QuoteAudit({useData}: {useData: DataHook}) {
+  const audit = useData('/research/quote-audit', 15000);
+  const cases: Payload[] = audit.data?.cases ?? [];
+  const fields = ['open', 'high', 'low', 'close', 'volume'];
+  const labels = ['开', '高', '低', '收', '量'];
+  return (
+    <details className="pool-members" open>
+      <summary>第二源核验{audit.data && ' · ' + cases.length + ' 项'}</summary>
+      <p className="fineprint">
+        固定池或模拟盘出现日线缺口后，分别查看 Yahoo 原始日线与 Nasdaq 公开历史报价。时间为
+        ET，首次有效指本机首次收到有效报价。
+      </p>
+      {audit.error && (
+        <p className="red" role="alert">
+          {audit.error}
+        </p>
+      )}
+      {!audit.error && !cases.length && (
+        <p className="fineprint">{audit.loading ? '读取核验记录…' : '暂无待核验记录'}</p>
+      )}
+      {!!cases.length && (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>交易日 / 标的</th>
+                <th>发现 / 首次记账</th>
+                <th>Yahoo 首次有效</th>
+                <th>Nasdaq 首次有效</th>
+                <th>Nasdaq 相对 Yahoo</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cases.map(item => (
+                <tr key={item.day + ':' + item.symbol}>
+                  <td>
+                    {item.day} · <b>{item.symbol}</b>
+                    <small>{item.reason}</small>
+                  </td>
+                  <td>
+                    发现 {date(item.noticed)}
+                    <small>首次记账 {item.booked ? date(item.booked) : '待记录'}</small>
+                  </td>
+                  {['Yahoo', 'Nasdaq'].map(provider => {
+                    const source = item.sources[provider];
+                    const observed = source.first_valid;
+                    return (
+                      <td key={provider}>
+                        {observed ? date(observed) : source.quality}
+                        {observed && item.booked && (
+                          <small>{observed < item.booked ? '在首次记账前观测到' : '在首次记账后观测到'}</small>
+                        )}
+                      </td>
+                    );
+                  })}
+                  <td>
+                    {item.difference_pct
+                      ? fields.map((f, i) => labels[i] + ' ' + item.difference_pct[f].toFixed(3) + '%').join(' · ')
+                      : '等待两源有效'}
+                    <small>开盘截止 {date(item.deadline)}</small>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </details>
+  );
+}
+
 /** Nightly collection that archives each pool's ranking; the scorecards are built from it. */
 export function DailyCollection({
   useData,
@@ -308,6 +379,7 @@ export function DailyCollection({
           在服务运行时，按常规收盘后 45 分钟采集；半日市也按实际收盘时间。股票轮转每晚最多 60 只，ETF 最多 30 只。Crypto
           按 UTC 日切，周末也采集。下次开盘前可补采最近一日。每个池每晚给每个排名规则各存一份成绩单。
         </p>
+        <QuoteAudit useData={useData} />
         {retryMessage && <p role="status">{retryMessage}</p>}
         {daily.error && <p className="red">{daily.error}</p>}
         {daily.data?.pools && (
